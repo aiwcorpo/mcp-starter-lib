@@ -16,6 +16,16 @@ public final class ConnectorLimits {
 
     /** The limits of one server ({@code ForeignLimits} of the configuration). */
     public record ServerLimits(int maxConcurrentCalls, long maxResponseBytes) {
+
+        /** Ranges of {@code ForeignLimits} in the schema of the connector configuration. */
+        public ServerLimits {
+            if (maxConcurrentCalls < 1 || maxConcurrentCalls > 64) {
+                throw new IllegalArgumentException("maxConcurrentCalls is 1..64");
+            }
+            if (maxResponseBytes < 65_536L || maxResponseBytes > 16_777_216L) {
+                throw new IllegalArgumentException("maxResponseBytes is 65536..16777216");
+            }
+        }
     }
 
     /** The budget of the process. */
@@ -54,10 +64,15 @@ public final class ConnectorLimits {
 
     /**
      * A configuration is refused when {@code maxConcurrentCalls * maxResponseBytes} is over half of the byte budget, so that no single server can
-     * reserve more than half of it.
+     * reserve more than half of it. Slots are not capped here: the vector {@code config-exactly-half-accepted} pins 64 calls as accepted.
      */
     public static boolean fitsBudget(ServerLimits limits, Budget budget) {
-        long product = Math.multiplyExact((long) limits.maxConcurrentCalls(), limits.maxResponseBytes());
+        long product;
+        try {
+            product = Math.multiplyExact((long) limits.maxConcurrentCalls(), limits.maxResponseBytes());
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
         return product <= budget.maxInFlightBytes() / 2.0;
     }
 

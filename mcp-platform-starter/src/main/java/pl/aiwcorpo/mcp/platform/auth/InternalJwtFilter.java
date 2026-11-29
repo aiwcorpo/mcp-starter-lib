@@ -63,6 +63,12 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
     private static final Logger LOG = LoggerFactory.getLogger(InternalJwtFilter.class);
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
+    /**
+     * Request attribute with the {@code serverId} the filter verified in connector mode (the path segment the token's {@code aud} equals).
+     * The application must read the server from here and not parse its own path variable.
+     */
+    public static final String SERVER_ID_ATTRIBUTE = InternalJwtFilter.class.getName() + ".serverId";
+
     /** After the correlation id (10), before the credential (20). */
     public static final int ORDER = Ordered.HIGHEST_PRECEDENCE + 15;
 
@@ -223,12 +229,13 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
         ConnectorRoute route = null;
         if (connectors != null) {
             Optional<ConnectorRoute> routed = ConnectorRoute.parse(rawPath(request));
-            if (routed.isEmpty()) {
+            // The container dispatches on the normalized path, so a spelling it would rewrite (;x=1, //, %6D, ..) must not reach any server.
+            if (routed.isEmpty() || !literal(request)) {
                 response.setStatus(HttpServletResponse.SC_NOT_FOUND);
                 return;
             }
             route = routed.get();
-            if (route.kind() == ConnectorRoute.Kind.MANIFEST && "GET".equals(request.getMethod()) && literal(request)) {
+            if (route.kind() == ConnectorRoute.Kind.MANIFEST && "GET".equals(request.getMethod())) {
                 serveManifest(route.serverId(), response);
                 return;
             }
@@ -296,12 +303,20 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
             }
         }
         if (route != null) {
+            if (route.kind() == ConnectorRoute.Kind.CONFIG && !"POST".equals(request.getMethod()) && !"DELETE".equals(request.getMethod())) {
+                response.setHeader("Allow", "POST, DELETE");
+                response.setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
+                return;
+            }
             if (answerForServer(route, binding, caller, buffered, request, response)) {
                 return;
             }
         } else if (binding.refusedUntilSupported()) {
             refuseMethod(response, binding, buffered);
             return;
+        }
+        if (route != null) {
+            forwarded.setAttribute(SERVER_ID_ATTRIBUTE, route.serverId());
         }
         CallerContext.bind(caller);
         try {
@@ -344,6 +359,9 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
             ConnectorRegistry.Answer answer = "DELETE".equals(request.getMethod())
                     ? connectors.removeConfig(serverId, caller.policyRevision())
                     : connectors.acceptConfig(serverId, caller.policyRevision(), buffered.body());
+            if ("DELETE".equals(request.getMethod()) && answer.status() / 100 == 2) {
+                connectorPolicyData.forget(serverId);
+            }
             if (answer.json() == null) {
                 response.setStatus(answer.status());
             } else {
@@ -514,7 +532,8 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
 
     private boolean wellKnown(HttpServletRequest request) {
         String path = normalizedPath(request);
-        return path.startsWith("/.well-known/") || connectors != null && ConnectorRoute.parse(path).map(route -> route.innerPath().startsWith("/.well-known/")).orElse(false);
+        return path.startsWith("/.well-known/") || connectors != null && ConnectorRoute.parse(rawPath(request))
+                .map(route -> route.innerPath().startsWith("/.well-known/")).orElse(false);
     }
 
     /** C14 names the refusal of a body on the well-known paths {@code invalid_request}; the MCP endpoint keeps {@code invalid_argument}. */

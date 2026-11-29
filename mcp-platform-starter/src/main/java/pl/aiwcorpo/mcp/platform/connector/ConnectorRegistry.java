@@ -10,6 +10,13 @@ import java.util.Optional;
  *
  * <p>Every method is called on a request thread and must not block on the foreign server. The {@code serverId} always matches the
  * {@code ServerId} pattern of the contracts.
+ *
+ * <p>For a request that goes on to the application, the verified server is the request attribute
+ * {@link pl.aiwcorpo.mcp.platform.auth.InternalJwtFilter#SERVER_ID_ATTRIBUTE}. The application must use it and not a path variable of its own:
+ * the filter refuses every path the container would normalize, but only the attribute is the server the token was verified for.
+ *
+ * <p>A {@code DELETE} of the configuration that is answered {@code 2xx} also drops the policy data of the server. Policy data that expires
+ * with the configuration (term without a push) is dropped by the application through {@code ConnectorPolicyData.forget}.
  */
 public interface ConnectorRegistry {
 

@@ -15,11 +15,11 @@ import pl.aiwcorpo.mcp.platform.connector.ConnectorLimits.ServerLimits;
 
 class ConnectorAdmissionTest {
 
-    private static final ServerLimits TWO_CALLS = new ServerLimits(2, 1000);
+    private static final ServerLimits TWO_CALLS = new ServerLimits(2, 65_536);
 
     @Test
     void aSlowServerFillsOnlyItsOwnPlaces() {
-        ConnectorAdmission admission = new ConnectorAdmission(new Budget(10, 100_000));
+        ConnectorAdmission admission = new ConnectorAdmission(new Budget(10, 1_000_000));
         ConnectorAdmission.Attempt first = admission.tryAcquire("mcp-slow", TWO_CALLS);
         ConnectorAdmission.Attempt second = admission.tryAcquire("mcp-slow", TWO_CALLS);
 
@@ -31,7 +31,7 @@ class ConnectorAdmissionTest {
 
     @Test
     void closingAPermitGivesTheCountAndTheBytesBack() {
-        ConnectorAdmission admission = new ConnectorAdmission(new Budget(1, 1000));
+        ConnectorAdmission admission = new ConnectorAdmission(new Budget(1, 1_000_000));
         ConnectorAdmission.Attempt taken = admission.tryAcquire("mcp-a", TWO_CALLS);
 
         assertThat(admission.tryAcquire("mcp-b", TWO_CALLS).refusedAt()).contains(Scope.GLOBAL_COUNT);
@@ -46,7 +46,7 @@ class ConnectorAdmissionTest {
 
     @Test
     void theReservedBytesStopTheNextOperation() {
-        ConnectorAdmission admission = new ConnectorAdmission(new Budget(10, 1500));
+        ConnectorAdmission admission = new ConnectorAdmission(new Budget(10, 100_000));
 
         assertThat(admission.tryAcquire("mcp-a", TWO_CALLS).admitted()).isTrue();
         assertThat(admission.tryAcquire("mcp-b", TWO_CALLS).refusedAt()).contains(Scope.GLOBAL_BYTES);
@@ -56,7 +56,7 @@ class ConnectorAdmissionTest {
     void parallelCallersNeverTakeMoreThanTheProcessBudget() throws Exception {
         int callers = 200;
         ConnectorAdmission admission = new ConnectorAdmission(new Budget(5, 1_000_000));
-        ServerLimits wide = new ServerLimits(64, 1000);
+        ServerLimits wide = new ServerLimits(64, 65_536);
         AtomicInteger admitted = new AtomicInteger();
         CountDownLatch start = new CountDownLatch(1);
         List<ConnectorAdmission.Permit> held = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -82,5 +82,12 @@ class ConnectorAdmissionTest {
         assertThat(admission.inFlight()).isEqualTo(5);
         held.forEach(ConnectorAdmission.Permit::close);
         assertThat(admission.inFlight()).isZero();
+    }
+
+    @Test
+    void limitsOutsideTheSchemaAreRefused() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ServerLimits(65, 65_536)).isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ServerLimits(1, -1)).isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ServerLimits(1, 16_777_217L)).isInstanceOf(IllegalArgumentException.class);
     }
 }
