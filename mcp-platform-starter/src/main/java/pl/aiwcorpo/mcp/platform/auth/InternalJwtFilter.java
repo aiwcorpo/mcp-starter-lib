@@ -63,6 +63,8 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
     private final long maxRequestBody;
     private final AuditLogger audit;
     private final MissingTokenEventLimiter missingTokenEvents;
+    private final String jwtHeader;
+    private final IntermediaryTokenVerifier intermediary;
 
     /** Without an audit logger the refusals reach only the application log; for tests of the check itself. */
     public InternalJwtFilter(InternalJwtVerifier verifier, List<String> unauthenticatedPaths, long maxRequestBody) {
@@ -77,12 +79,32 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
                         new SimpleMeterRegistry()));
     }
 
+    /** The internal JWT in {@code Authorization}, no check of an intermediary's token. */
+    public InternalJwtFilter(InternalJwtVerifier verifier, List<String> unauthenticatedPaths, long maxRequestBody,
+                             AuditLogger audit, MissingTokenEventLimiter missingTokenEvents) {
+        this(verifier, unauthenticatedPaths, maxRequestBody, audit, missingTokenEvents, HeaderNames.AUTHORIZATION, null);
+    }
+
     /**
      * @param audit              receives an {@code authentication} event (C8) for every refused request; may be {@code null}
      * @param missingTokenEvents decides which events for a request without a usable token are written and logged; the others are only counted
+     * @param jwtHeader          the header the internal JWT is read from; with a name other than {@code Authorization} that header is the only
+     *                           source (one occurrence, a bare compact JWS) and a token in {@code Authorization} is never taken for it
+     * @param intermediary       checks the token an intermediary sends in {@code Authorization}; {@code null} for no check. Needs a
+     *                           {@code jwtHeader} other than {@code Authorization}: both tokens cannot share one header
      */
     public InternalJwtFilter(InternalJwtVerifier verifier, List<String> unauthenticatedPaths, long maxRequestBody,
-                             AuditLogger audit, MissingTokenEventLimiter missingTokenEvents) {
+                             AuditLogger audit, MissingTokenEventLimiter missingTokenEvents, String jwtHeader,
+                             IntermediaryTokenVerifier intermediary) {
+        if (!HeaderNames.allowedForJwt(jwtHeader)) {
+            throw new IllegalArgumentException("the header of the internal JWT must be Authorization or an X- name that is not reserved, got '"
+                    + jwtHeader + "'");
+        }
+        if (intermediary != null && HeaderNames.isAuthorization(jwtHeader)) {
+            throw new IllegalArgumentException("the check of the intermediary's token needs the internal JWT in a header other than Authorization");
+        }
+        this.jwtHeader = jwtHeader;
+        this.intermediary = intermediary;
         this.audit = audit;
         this.missingTokenEvents = missingTokenEvents;
         this.verifier = verifier;
@@ -148,12 +170,14 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         long start = System.nanoTime();
-        List<String> authorization = Collections.list(request.getHeaders("Authorization"));
-        if (authorization.isEmpty()) {
+        // A JWT outside Authorization loses the protection RFC 9111 section 3.5 gives that header, so no answer may be stored by a shared cache.
+        response.setHeader("Cache-Control", "no-store");
+        List<String> carried = Collections.list(request.getHeaders(jwtHeader));
+        if (carried.isEmpty()) {
             reject(request, response, InternalJwtRejection.MISSING_TOKEN, null, start);
             return;
         }
-        String token = authorization.size() == 1 ? bearerToken(authorization.getFirst()) : null;
+        String token = carried.size() == 1 ? tokenFrom(carried.getFirst()) : null;
         if (token == null) {
             reject(request, response, InternalJwtRejection.MALFORMED, null, start);
             return;
@@ -194,6 +218,14 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
             reject(request, response, ex.reason(), binding, start);
             return;
         }
+        if (intermediary != null) {
+            try {
+                intermediary.verify(Collections.list(request.getHeaders(HeaderNames.AUTHORIZATION)));
+            } catch (InternalJwtRejectedException ex) {
+                reject(request, response, ex.reason(), binding, start);
+                return;
+            }
+        }
         if (binding.refusedUntilSupported()) {
             refuseMethod(response, binding, buffered);
             return;
@@ -226,6 +258,13 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.getWriter().write("{\"jsonrpc\":\"2.0\",\"id\":" + echoedId
                 + ",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}");
+    }
+
+    private String tokenFrom(String value) {
+        if (HeaderNames.isAuthorization(jwtHeader)) {
+            return bearerToken(value);
+        }
+        return value.isEmpty() || value.chars().anyMatch(Character::isWhitespace) ? null : value;
     }
 
     private static String bearerToken(String header) {

@@ -89,6 +89,20 @@ public class PlatformAuthAutoConfiguration {
                 props.getInternalJwt().getMissingTokenEventsPerSecond(), System::nanoTime,
                 meters.getIfAvailable(SimpleMeterRegistry::new));
         return new InternalJwtFilter(verifier, props.getInternalJwt().getUnauthenticatedPaths(),
-                props.getInternalJwt().getMaxRequestBody().toBytes(), audit, missingTokenEvents);
+                props.getInternalJwt().getMaxRequestBody().toBytes(), audit, missingTokenEvents,
+                props.getInternalJwt().getHeader(), intermediaryVerifier(props.getInternalJwt().getIntermediary()));
+    }
+
+    /** {@code null} while {@code intermediary.issuer} is unset; the guard has refused any other incomplete setting by then. */
+    private static IntermediaryTokenVerifier intermediaryVerifier(McpPlatformProperties.Intermediary settings) {
+        if (!settings.isEnabled()) {
+            return null;
+        }
+        HttpJwksFetcher fetcher = new HttpJwksFetcher(URI.create(settings.getJwksUri()), null, settings.getJwksConnectTimeout(),
+                settings.getJwksReadTimeout());
+        java.util.Set<com.nimbusds.jose.JWSAlgorithm> algorithms = settings.getAlgorithms().stream()
+                .map(com.nimbusds.jose.JWSAlgorithm::parse).collect(java.util.stream.Collectors.toSet());
+        return new IntermediaryTokenVerifier(settings.getIssuer(), settings.getAudience(), algorithms, fetcher::fetch,
+                Clock.systemUTC(), settings.getJwksCacheTtl(), settings.getJwksRefreshMinInterval());
     }
 }

@@ -38,8 +38,8 @@ class InternalJwtVectorsTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String ROOT = "mcp-contracts/test-vectors/";
 
-    /** Files in test-vectors/jwt of mcp-contracts 8.0.0: the 75 of 7.x and the 20 of CC-260. */
-    private static final int EXPECTED_VECTORS = 95;
+    /** Files in test-vectors/jwt of mcp-contracts 8.1.0: the 95 of 8.0.0, 4 for a header of the internal JWT and 6 for the intermediary's token. */
+    private static final int EXPECTED_VECTORS = 105;
 
     record Vector(String name, JsonNode data) {
         @Override
@@ -72,6 +72,11 @@ class InternalJwtVectorsTest {
         return vectors().stream().filter(v -> !opensTheManifest(v)).map(Arguments::of);
     }
 
+    /** A header sent twice is a fact about the request, not the token: only the filter can see it. */
+    static Stream<Arguments> verifierVectors() throws IOException {
+        return allVectors().filter(a -> !((Vector) a.get()[0]).data().get("request").has("headerOccurrences"));
+    }
+
     static Stream<Arguments> serverVectors() throws IOException {
         return vectors().stream()
                 .filter(v -> !"mcp-credential-broker".equals(v.data().get("verifier").get("audience").asString()))
@@ -95,16 +100,23 @@ class InternalJwtVectorsTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("allVectors")
+    @MethodSource("verifierVectors")
     void verifierAgreesWithTheVector(Vector vector) throws Exception {
         JsonNode data = vector.data();
         JsonNode expected = data.get("expected");
         InternalJwtVerifier verifier = verifierFor(data.get("verifier"));
+        IntermediaryTokenVerifier intermediary = intermediaryFor(data.get("verifier"));
         String token = data.get("token").isNull() ? null : data.get("token").asString();
         RequestBinding binding = bindingFor(data.get("request"));
+        JsonNode request = data.get("request");
+        List<String> authorization = request.has("intermediaryToken")
+                ? List.of("Bearer " + request.get("intermediaryToken").asString()) : List.of();
 
         if (expected.get("valid").asBoolean()) {
             CallerContext caller = verifier.verify(token, binding);
+            if (intermediary != null) {
+                intermediary.verify(authorization);
+            }
             JsonNode claims = data.get("claims");
             assertThat(caller.subject()).isEqualTo(claims.get("sub").asString());
             assertThat(caller.requestId()).isEqualTo(claims.get("rid").asString());
@@ -115,7 +127,12 @@ class InternalJwtVectorsTest {
             assertThat(caller.actorClient()).isEqualTo(claims.has("act") ? claims.get("act").get("azp").asString() : null);
             assertThat(expected.get("httpStatus").asInt()).isEqualTo(200);
         } else {
-            assertThatThrownBy(() -> verifier.verify(token, binding))
+            assertThatThrownBy(() -> {
+                verifier.verify(token, binding);
+                if (intermediary != null) {
+                    intermediary.verify(authorization);
+                }
+            })
                     .isInstanceOf(InternalJwtRejectedException.class)
                     .extracting(ex -> ((InternalJwtRejectedException) ex).reason().code())
                     .isEqualTo(expected.get("reason").asString());
@@ -160,11 +177,25 @@ class InternalJwtVectorsTest {
     @MethodSource("serverVectors")
     void filterAnswersWithTheVectorsHttpStatus(Vector vector) throws Exception {
         JsonNode data = vector.data();
-        InternalJwtFilter filter = new InternalJwtFilter(verifierFor(data.get("verifier")),
-                List.of("/actuator/health"), 1024 * 1024);
+        JsonNode settings = data.get("verifier");
+        String jwtHeader = settings.path("header").asString("Authorization");
+        InternalJwtFilter filter = new InternalJwtFilter(verifierFor(settings), List.of("/actuator/health"), 1024 * 1024, null,
+                new MissingTokenEventLimiter(MissingTokenEventLimiter.DEFAULT_PER_SECOND, System::nanoTime,
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
+                jwtHeader, intermediaryFor(settings));
         MockHttpServletRequest request = httpRequestFor(data.get("request"));
+        boolean customHeader = !"Authorization".equals(jwtHeader);
         if (!data.get("token").isNull()) {
-            request.addHeader("Authorization", "Bearer " + data.get("token").asString());
+            int occurrences = data.get("request").path("headerOccurrences").asInt(1);
+            for (int i = 0; i < occurrences; i++) {
+                request.addHeader(jwtHeader, customHeader ? data.get("token").asString() : "Bearer " + data.get("token").asString());
+            }
+        }
+        if (data.get("request").has("authorization")) {
+            request.addHeader("Authorization", data.get("request").get("authorization").asString());
+        }
+        if (data.get("request").has("intermediaryToken")) {
+            request.addHeader("Authorization", "Bearer " + data.get("request").get("intermediaryToken").asString());
         }
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain chain = new MockFilterChain();
@@ -184,6 +215,9 @@ class InternalJwtVectorsTest {
             assertThat(chain.getRequest()).as("the request must not reach the MCP endpoint").isNull();
             assertThat(response.getStatus()).isEqualTo(expected);
             assertThat(response.getContentAsString()).contains("\"error\":\"unauthenticated\"");
+        }
+        if (!opensTheManifest(vector)) {
+            assertThat(response.getHeader("Cache-Control")).as("no answer of an authenticated path may be stored").isEqualTo("no-store");
         }
     }
 
@@ -206,6 +240,18 @@ class InternalJwtVectorsTest {
                 settings.path("devstackProfile").asBoolean(false),
                 "adapter".equals(settings.path("receiverMode").asString("")) ? ReceiverMode.ADAPTER : ReceiverMode.NATIVE),
                 JwksGatewayKeys.of(jwks), store, clock, null);
+    }
+
+    /** The check of the intermediary's token a vector's verifier asks for, or {@code null}. */
+    static IntermediaryTokenVerifier intermediaryFor(JsonNode settings) throws IOException {
+        JsonNode intermediary = settings.get("intermediary");
+        if (intermediary == null) {
+            return null;
+        }
+        Clock clock = Clock.fixed(Instant.parse(settings.get("now").asString()), ZoneOffset.UTC);
+        String jwks = read(ROOT + intermediary.get("jwks").asString());
+        return new IntermediaryTokenVerifier(intermediary.get("issuer").asString(), intermediary.get("audience").asString(),
+                IntermediaryTokenVerifier.DEFAULT_ALGORITHMS, () -> jwks, clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
     }
 
     /** The binding a server (or, for the broker's vectors, the broker) derives from the request. */
