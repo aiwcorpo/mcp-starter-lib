@@ -85,7 +85,7 @@ class ManifestTest {
                 "/META-INF/maven/pl.aiwcorpo.mcp/mcp-contracts/pom.properties")) {
             java.util.Properties properties = new java.util.Properties();
             properties.load(in);
-            onClasspath = properties.getProperty("version");
+            onClasspath = properties.getProperty("version").replaceFirst("^(\\d+\\.\\d+\\.\\d+).*$", "$1");
         }
 
         assertThat(manifest().get("contractsVersion").asString())

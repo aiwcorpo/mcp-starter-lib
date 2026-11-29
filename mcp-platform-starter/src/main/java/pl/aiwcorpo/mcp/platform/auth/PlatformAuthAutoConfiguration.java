@@ -103,6 +103,6 @@ public class PlatformAuthAutoConfiguration {
         java.util.Set<com.nimbusds.jose.JWSAlgorithm> algorithms = settings.getAlgorithms().stream()
                 .map(com.nimbusds.jose.JWSAlgorithm::parse).collect(java.util.stream.Collectors.toSet());
         return new IntermediaryTokenVerifier(settings.getIssuer(), settings.getAudience(), algorithms, fetcher::fetch,
-                Clock.systemUTC(), settings.getJwksCacheTtl(), settings.getJwksRefreshMinInterval());
+                Clock.systemUTC(), settings.getJwksCacheTtl(), settings.getJwksMaxStale(), settings.getJwksRefreshMinInterval());
     }
 }

@@ -7,12 +7,14 @@ import com.nimbusds.jose.crypto.factories.DefaultJWSVerifierFactory;
 import com.nimbusds.jose.jwk.ECKey;
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.KeyUse;
 import com.nimbusds.jose.jwk.RSAKey;
 import java.text.ParseException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -26,6 +28,8 @@ import tools.jackson.databind.JsonNode;
  * {@link InternalJwtRejection#JWKS_UNAVAILABLE} when the keys cannot be fetched.
  */
 public final class IntermediaryTokenVerifier {
+
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(IntermediaryTokenVerifier.class);
 
     /** The algorithms the contract allows for the token of an intermediary. */
     public static final Set<JWSAlgorithm> DEFAULT_ALGORITHMS = Set.of(JWSAlgorithm.RS256, JWSAlgorithm.PS256, JWSAlgorithm.ES256);
@@ -50,18 +54,25 @@ public final class IntermediaryTokenVerifier {
     }
 
     private final Duration cacheTtl;
+    private final Duration maxStale;
     private final Duration refreshMinInterval;
+    private final ReentrantLock refreshing = new ReentrantLock();
     private volatile Cached cached;
     private long lastAttemptMillis = Long.MIN_VALUE;
 
+    /**
+     * @param maxStale how long a copy of the JWKS may be used after it was fetched while the issuer cannot be reached; raised to
+     *                 {@code cacheTtl} when shorter. Past it a key the issuer has rotated out stops verifying, and the answer is 503.
+     */
     public IntermediaryTokenVerifier(String issuer, String audience, Set<JWSAlgorithm> algorithms, JwksSource jwks, Clock clock,
-                                     Duration cacheTtl, Duration refreshMinInterval) {
+                                     Duration cacheTtl, Duration maxStale, Duration refreshMinInterval) {
         this.issuer = issuer;
         this.audience = audience;
         this.algorithms = algorithms;
         this.jwks = jwks;
         this.clock = clock;
         this.cacheTtl = cacheTtl;
+        this.maxStale = maxStale.compareTo(cacheTtl) < 0 ? cacheTtl : maxStale;
         this.refreshMinInterval = refreshMinInterval;
     }
 
@@ -83,11 +94,12 @@ public final class IntermediaryTokenVerifier {
             throw invalid();
         }
         String kid = jws.getHeader().getKeyID();
-        if (!algorithms.contains(jws.getHeader().getAlgorithm()) || kid == null) {
+        JWSAlgorithm algorithm = jws.getHeader().getAlgorithm();
+        if (!algorithms.contains(algorithm) || kid == null) {
             throw invalid();
         }
         JWK key = find(kid);
-        if (key == null || !signatureValid(jws, key)) {
+        if (key == null || !meantForSignatures(key, algorithm) || !signatureValid(jws, key)) {
             throw invalid();
         }
         JsonNode claims = StrictJson.parse(jws.getPayload().toBytes());
@@ -104,6 +116,13 @@ public final class IntermediaryTokenVerifier {
         if (nbf != null && (!nbf.canConvertToLong() || nbf.asLong() > now + SKEW.toSeconds())) {
             throw invalid();
         }
+    }
+
+    /** A key published for encryption, or for another algorithm than the token names, does not verify it. */
+    private static boolean meantForSignatures(JWK key, JWSAlgorithm algorithm) {
+        boolean useAllowed = key.getKeyUse() == null || KeyUse.SIGNATURE.equals(key.getKeyUse());
+        boolean algAllowed = key.getAlgorithm() == null || algorithm.getName().equals(key.getAlgorithm().getName());
+        return useAllowed && algAllowed;
     }
 
     private boolean signatureValid(JWSObject jws, JWK key) {
@@ -138,32 +157,54 @@ public final class IntermediaryTokenVerifier {
 
     /**
      * The key with this {@code kid}. An unknown {@code kid} fetches the set again, at most once per {@code refreshMinInterval}, so that
-     * a stream of random {@code kid}s does not become a stream of requests to the intermediary's issuer. Without any copy and without
-     * a reachable issuer the request is refused with 503 like a gateway JWKS that cannot be fetched.
+     * a stream of random {@code kid}s does not become a stream of requests to the intermediary's issuer. Without any copy, with a copy
+     * older than {@code maxStale} and without a reachable issuer the request is refused with 503 like a gateway JWKS that cannot be fetched.
      */
-    private synchronized JWK find(String kid) throws InternalJwtRejectedException {
-        long now = clock.millis();
+    private JWK find(String kid) throws InternalJwtRejectedException {
         Cached current = cached;
-        if (current == null || now - current.fetchedAtMillis() > cacheTtl.toMillis()) {
-            current = refresh(current, now);
+        if (current == null || clock.millis() - current.fetchedAtMillis() > cacheTtl.toMillis()) {
+            current = refresh(current);
+        }
+        if (clock.millis() - current.fetchedAtMillis() > maxStale.toMillis()) {
+            throw new InternalJwtRejectedException(InternalJwtRejection.JWKS_UNAVAILABLE);
         }
         JWK key = current.keys().getKeyByKeyId(kid);
         if (key == null) {
-            key = refresh(current, now).keys().getKeyByKeyId(kid);
+            key = refresh(current).keys().getKeyByKeyId(kid);
         }
         return key;
     }
 
-    private Cached refresh(Cached seen, long now) throws InternalJwtRejectedException {
-        if (lastAttemptMillis != Long.MIN_VALUE && now - lastAttemptMillis < refreshMinInterval.toMillis()) {
-            return orUnavailable(seen, null);
+    /**
+     * One fetch at a time, outside any monitor of the request path. While it runs, requests that already have a copy go on with it
+     * (still bounded by {@code maxStale} in {@link #find}) instead of queueing behind a slow issuer; only a request with no copy waits.
+     */
+    private Cached refresh(Cached seen) throws InternalJwtRejectedException {
+        if (seen != null) {
+            if (!refreshing.tryLock()) {
+                return seen;
+            }
+        } else {
+            refreshing.lock();
         }
-        lastAttemptMillis = now;
         try {
-            cached = new Cached(JWKSet.parse(jwks.fetch()), now);
-            return cached;
-        } catch (Exception ex) {
-            return orUnavailable(seen, ex);
+            if (cached != seen) {
+                return cached;
+            }
+            long now = clock.millis();
+            if (lastAttemptMillis != Long.MIN_VALUE && now - lastAttemptMillis < refreshMinInterval.toMillis()) {
+                return orUnavailable(seen, null);
+            }
+            lastAttemptMillis = now;
+            try {
+                cached = new Cached(JWKSet.parse(jwks.fetch()), now);
+                return cached;
+            } catch (Exception ex) {
+                LOG.warn("event=intermediary_jwks_fetch_failed cause={}", ex.getClass().getSimpleName());
+                return orUnavailable(seen, ex);
+            }
+        } finally {
+            refreshing.unlock();
         }
     }
 

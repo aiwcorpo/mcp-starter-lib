@@ -364,6 +364,51 @@ class InternalJwtFilterTest {
         assertThat(chain.getRequest()).isNull();
         assertThat(response.getStatus()).isEqualTo(401);
         assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(response.getContentAsString()).as("refused for want of a token in the custom header, before the intermediary check")
+                .contains("\"reason\":\"missing_token\"");
+    }
+
+    private MockHttpServletRequest intermediaryCall(JsonNode vector, String intermediaryAuthorization) {
+        MockHttpServletRequest request = toolCall(GET_ISSUE);
+        request.removeHeader("Authorization");
+        request.removeHeader("X-Request-Id");
+        request.addHeader("X-Request-Id", vector.get("request").get("xRequestId").asString());
+        request.addHeader("X-Gateway-Token", vector.get("token").asString());
+        request.addHeader("Authorization", intermediaryAuthorization);
+        return request;
+    }
+
+    @Test
+    void behindAnIntermediaryTheMcpEndpointNamesTheReasonOfEveryRefusal() throws Exception {
+        JsonNode vector = JSON.readTree(read("jwt/valid-intermediary-token.json"));
+        String intermediaryToken = "Bearer " + vector.get("request").get("intermediaryToken").asString();
+
+        MockHttpServletResponse invalid = new MockHttpServletResponse();
+        behindAnIntermediary().doFilter(intermediaryCall(vector, "Bearer not-a-jwt"), invalid, new MockFilterChain());
+        InternalJwtFilter filter = behindAnIntermediary();
+        MockHttpServletResponse accepted = new MockHttpServletResponse();
+        MockFilterChain acceptedChain = new MockFilterChain();
+        filter.doFilter(intermediaryCall(vector, intermediaryToken), accepted, acceptedChain);
+        MockHttpServletResponse replayed = new MockHttpServletResponse();
+        filter.doFilter(intermediaryCall(vector, intermediaryToken), replayed, new MockFilterChain());
+
+        assertThat(invalid.getStatus()).isEqualTo(401);
+        assertThat(invalid.getContentAsString()).contains("\"reason\":\"intermediary_token_invalid\"");
+        assertThat(acceptedChain.getRequest()).isNotNull();
+        assertThat(replayed.getStatus()).isEqualTo(401);
+        assertThat(replayed.getContentAsString()).contains("\"reason\":\"replayed_jti\"");
+    }
+
+    @Test
+    void withTheDefaultHeaderTheMcpEndpointKeepsTheReasonOutOfTheBody() throws Exception {
+        MockHttpServletRequest request = toolCall(GET_ISSUE);
+        request.removeHeader("Authorization");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter().doFilter(request, response, new MockFilterChain());
+
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).doesNotContain("reason");
     }
 
     @Test

@@ -44,7 +44,7 @@ class IntermediaryTokenVerifierTest {
         return new IntermediaryTokenVerifier(ISSUER, AUDIENCE, algorithms, () -> {
             fetches.incrementAndGet();
             return jwks;
-        }, clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
+        }, clock, Duration.ofMinutes(10), Duration.ofHours(1), Duration.ofSeconds(30));
     }
 
     private String token(RSAKey signer, JWSAlgorithm alg, String claims) throws Exception {
@@ -127,10 +127,75 @@ class IntermediaryTokenVerifierTest {
         IntermediaryTokenVerifier verifier = new IntermediaryTokenVerifier(ISSUER, AUDIENCE,
                 IntermediaryTokenVerifier.DEFAULT_ALGORITHMS, () -> {
                     throw new java.io.IOException("down");
-                }, clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
+                }, clock, Duration.ofMinutes(10), Duration.ofHours(1), Duration.ofSeconds(30));
         String good = token(rsa, JWSAlgorithm.RS256, claims("\"mcp-jira\"", NOW.getEpochSecond() + 300, ""));
 
         assertThatThrownBy(() -> verifier.verify(List.of(good))).isInstanceOf(InternalJwtRejectedException.class)
                 .extracting(IntermediaryTokenVerifierTest::reason).isEqualTo("jwks_unavailable");
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant now;
+
+        MutableClock(Instant now) {
+            this.now = now;
+        }
+
+        void advance(Duration by) {
+            now = now.plus(by);
+        }
+
+        @Override
+        public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+
+    @Test
+    void aCopyOlderThanMaxStaleStopsVerifyingWhenTheIssuerCannotBeReached() throws Exception {
+        MutableClock moving = new MutableClock(NOW);
+        String jwks = new JWKSet(List.of(rsa.toPublicJWK())).toString();
+        AtomicInteger calls = new AtomicInteger();
+        IntermediaryTokenVerifier verifier = new IntermediaryTokenVerifier(ISSUER, AUDIENCE,
+                IntermediaryTokenVerifier.DEFAULT_ALGORITHMS, () -> {
+                    if (calls.incrementAndGet() > 1) {
+                        throw new java.io.IOException("down");
+                    }
+                    return jwks;
+                }, moving, Duration.ofMinutes(10), Duration.ofHours(1), Duration.ofSeconds(30));
+        String good = token(rsa, JWSAlgorithm.RS256, claims("\"mcp-jira\"", NOW.getEpochSecond() + 7200, ""));
+
+        verifier.verify(List.of(good));
+        moving.advance(Duration.ofMinutes(30));
+        verifier.verify(List.of(good));
+        moving.advance(Duration.ofMinutes(31));
+
+        assertThatThrownBy(() -> verifier.verify(List.of(good))).isInstanceOf(InternalJwtRejectedException.class)
+                .extracting(IntermediaryTokenVerifierTest::reason).isEqualTo("jwks_unavailable");
+    }
+
+    @Test
+    void aKeyPublishedForEncryptionOrForAnotherAlgorithmDoesNotVerify() throws Exception {
+        RSAKey forEncryption = new RSAKeyGenerator(2048).keyID("idp-enc").keyUse(com.nimbusds.jose.jwk.KeyUse.ENCRYPTION).generate();
+        RSAKey forAnotherAlgorithm = new RSAKeyGenerator(2048).keyID("idp-ps").algorithm(JWSAlgorithm.PS256).generate();
+        IntermediaryTokenVerifier verifier = verifier(IntermediaryTokenVerifier.DEFAULT_ALGORITHMS,
+                forEncryption.toPublicJWK(), forAnotherAlgorithm.toPublicJWK());
+        long exp = NOW.getEpochSecond() + 300;
+
+        assertThatThrownBy(() -> verifier.verify(List.of(token(forEncryption, JWSAlgorithm.RS256, claims("\"mcp-jira\"", exp, "")))))
+                .extracting(IntermediaryTokenVerifierTest::reason).isEqualTo("intermediary_token_invalid");
+        assertThatThrownBy(() -> verifier.verify(List.of(token(forAnotherAlgorithm, JWSAlgorithm.RS256, claims("\"mcp-jira\"", exp, "")))))
+                .extracting(IntermediaryTokenVerifierTest::reason).isEqualTo("intermediary_token_invalid");
+        verifier.verify(List.of(token(forAnotherAlgorithm, JWSAlgorithm.PS256, claims("\"mcp-jira\"", exp, ""))));
     }
 }

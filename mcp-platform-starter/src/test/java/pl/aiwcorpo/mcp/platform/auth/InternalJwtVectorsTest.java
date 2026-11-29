@@ -251,7 +251,7 @@ class InternalJwtVectorsTest {
         Clock clock = Clock.fixed(Instant.parse(settings.get("now").asString()), ZoneOffset.UTC);
         String jwks = read(ROOT + intermediary.get("jwks").asString());
         return new IntermediaryTokenVerifier(intermediary.get("issuer").asString(), intermediary.get("audience").asString(),
-                IntermediaryTokenVerifier.DEFAULT_ALGORITHMS, () -> jwks, clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
+                IntermediaryTokenVerifier.DEFAULT_ALGORITHMS, () -> jwks, clock, Duration.ofMinutes(10), Duration.ofHours(1), Duration.ofSeconds(30));
     }
 
     /** The binding a server (or, for the broker's vectors, the broker) derives from the request. */

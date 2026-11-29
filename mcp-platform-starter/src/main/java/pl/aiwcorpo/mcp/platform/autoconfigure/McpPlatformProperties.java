@@ -295,6 +295,8 @@ public class McpPlatformProperties {
         private List<String> algorithms = new ArrayList<>(List.of("RS256", "PS256", "ES256"));
 
         private Duration jwksCacheTtl = Duration.ofMinutes(10);
+        /** How long the last JWKS is used while the issuer cannot be reached; raised to {@code jwks-cache-ttl} when shorter. */
+        private Duration jwksMaxStale = Duration.ofHours(1);
         private Duration jwksRefreshMinInterval = Duration.ofSeconds(30);
         private Duration jwksConnectTimeout = Duration.ofSeconds(2);
         private Duration jwksReadTimeout = Duration.ofSeconds(5);
@@ -341,6 +343,14 @@ public class McpPlatformProperties {
 
         public void setJwksCacheTtl(Duration jwksCacheTtl) {
             this.jwksCacheTtl = jwksCacheTtl;
+        }
+
+        public Duration getJwksMaxStale() {
+            return jwksMaxStale;
+        }
+
+        public void setJwksMaxStale(Duration jwksMaxStale) {
+            this.jwksMaxStale = jwksMaxStale;
         }
 
         public Duration getJwksRefreshMinInterval() {

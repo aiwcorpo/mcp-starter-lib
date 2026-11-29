@@ -13,6 +13,9 @@ Receiver of `mcp-contracts` 8.1.0 (target 5.1.0). Additive: with no new setting 
 - `internal-jwt.intermediary.*` (`issuer`, `jwks-uri`, `audience`, `algorithms`, JWKS cache and timeouts): optional verification of the token an intermediary sends in
   `Authorization: Bearer`, after the internal JWT. New rejection reasons `intermediary_token_missing` and `intermediary_token_invalid` (`InternalJwtRejection`, audit event `authentication`). The check needs an `X-` header above.
 - `Cache-Control: no-store` on every answer of the filter to an authenticated path. The manifest stays open, ignores an `Authorization` that arrives and keeps `Cache-Control: no-store`.
+- `intermediary.jwks-max-stale` (default 1h): bounds the use of the last intermediary JWKS while the issuer is unreachable; past it the answer is `503`. The JWKS is fetched outside any lock, one fetch at a time, and keys with `use` other than `sig` or a different `alg` are skipped.
+- With `internal-jwt.header` other than `Authorization`, or with the intermediary check on, the 401 body on the MCP endpoint carries `reason`, so that the gateway can tell a refusal of the internal JWT from one of the intermediary's token. The default mode keeps the 5.0.0 body.
+- `ManifestGenerator.CONTRACTS_VERSION` is read from the mcp-contracts jar on the classpath (release part of its version), 8.1.0 for this line.
 - Contracts 8.1.0 (BOM, starter, test module): 105 jwt vectors and the 14 `header-name` vectors run in the tests.
 
 ## 5.0.0 - 2026-11-25

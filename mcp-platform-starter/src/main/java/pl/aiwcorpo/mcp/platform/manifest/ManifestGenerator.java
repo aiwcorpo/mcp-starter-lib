@@ -40,13 +40,33 @@ public final class ManifestGenerator {
             .getSchema(SchemaLocation.of("classpath:mcp-contracts/schemas/server-manifest.schema.json"));
 
     /**
-     * The mcp-contracts version this build implements (the {@code mcp-contracts.version} of the pom; a test compares the two). The
+     * The mcp-contracts version this build implements: the version of the mcp-contracts jar on the classpath without a snapshot or
+     * qualifier suffix, so that a bump of the pom cannot leave it behind ({@code 8.1.0} when the jar carries no Maven metadata). The
      * manifest says it so that the gateway sends {@code resource}, {@code pty} and {@code act} only to a server that accepts them
      * (CC-258, CC-260); a manifest without it reads as 7.x or older.
      */
-    public static final String CONTRACTS_VERSION = "8.0.0";
+    public static final String CONTRACTS_VERSION = contractsVersion();
 
     private ManifestGenerator() {
+    }
+
+    private static String contractsVersion() {
+        String fallback = "8.1.0";
+        try (java.io.InputStream in = ManifestGenerator.class.getResourceAsStream(
+                "/META-INF/maven/pl.aiwcorpo.mcp/mcp-contracts/pom.properties")) {
+            if (in != null) {
+                java.util.Properties properties = new java.util.Properties();
+                properties.load(in);
+                java.util.regex.Matcher release = java.util.regex.Pattern.compile("^\\d+\\.\\d+\\.\\d+")
+                        .matcher(properties.getProperty("version", ""));
+                if (release.find()) {
+                    return release.group();
+                }
+            }
+        } catch (java.io.IOException ex) {
+            LOG.warn("event=contracts_version_unreadable fallback={}", fallback);
+        }
+        return fallback;
     }
 
     /**

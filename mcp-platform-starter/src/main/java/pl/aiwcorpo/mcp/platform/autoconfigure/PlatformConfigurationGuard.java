@@ -417,6 +417,10 @@ public class PlatformConfigurationGuard implements InitializingBean {
         } else if (!dev && !absoluteUrl(intermediary.getJwksUri(), Set.of("https"))) {
             problems.add(prefix + "intermediary.jwks-uri must be an absolute https URL outside the 'dev' profile");
         }
+        if (!isBlank(intermediary.getIssuer()) && !absoluteUrl(intermediary.getIssuer(), Set.of("http", "https"))) {
+            LOG.warn("event=intermediary_issuer_form detail=\"intermediary.issuer is compared byte for byte with iss and is usually an absolute URL; "
+                    + "check it, a trailing slash or a different scheme refuses every request\"");
+        }
         if (intermediary.getAlgorithms().isEmpty()
                 || !Set.of("RS256", "PS256", "ES256").containsAll(intermediary.getAlgorithms())) {
             problems.add(prefix + "intermediary.algorithms may contain only RS256, PS256 and ES256, and at least one");

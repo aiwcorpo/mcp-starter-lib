@@ -65,6 +65,7 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
     private final MissingTokenEventLimiter missingTokenEvents;
     private final String jwtHeader;
     private final IntermediaryTokenVerifier intermediary;
+    private final boolean reasonOnEveryRefusal;
 
     /** Without an audit logger the refusals reach only the application log; for tests of the check itself. */
     public InternalJwtFilter(InternalJwtVerifier verifier, List<String> unauthenticatedPaths, long maxRequestBody) {
@@ -105,6 +106,7 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
         }
         this.jwtHeader = jwtHeader;
         this.intermediary = intermediary;
+        this.reasonOnEveryRefusal = intermediary != null || !HeaderNames.isAuthorization(jwtHeader);
         this.audit = audit;
         this.missingTokenEvents = missingTokenEvents;
         this.verifier = verifier;
@@ -304,7 +306,7 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
         response.setHeader("WWW-Authenticate",
                 reason == InternalJwtRejection.MISSING_TOKEN ? "Bearer" : "Bearer error=\"invalid_token\"");
         writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "unauthenticated",
-                wellKnown(request) ? reason.code() : null, "The request was not authenticated by the platform gateway.");
+                wellKnown(request) || reasonOnEveryRefusal ? reason.code() : null, "The request was not authenticated by the platform gateway.");
     }
 
     /**
@@ -333,8 +335,9 @@ public class InternalJwtFilter extends OncePerRequestFilter implements Ordered {
 
     /**
      * The 401 of a well-known path carries the C2 reason, as C14 documents (the gateway pulls and pushes there, and it is the one that needs
-     * to know why); on the MCP endpoint the reason stays in the log and the audit event, as before, because a caller that is not the gateway
-     * learns nothing from it that helps.
+     * to know why). On the MCP endpoint the reason stays in the log and the audit event, as before, unless the internal JWT travels in a
+     * header of its own or an intermediary's token is checked: the gateway then keeps its cached intermediary token only when the body names
+     * a reason of the internal JWT, so every 401 has to name one.
      */
     private static void writeError(HttpServletResponse response, int status, String code, String reason, String message)
             throws IOException {

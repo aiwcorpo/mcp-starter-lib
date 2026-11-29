@@ -127,8 +127,9 @@ verified, the filter answers `resources/*`, `prompts/*`, `completion/*` and `log
 method=<family>` and not audited (no C8 event fits); the request never reaches the MCP transport; a request whose token is invalid is still `401`.
 
 A rejection is `401 {"error":"unauthenticated",...}` with `WWW-Authenticate: Bearer`; the reason is in the log
-(`event=internal_jwt_rejected reason=<code>`) and the audit event, and in the body only on the two well-known paths (`"reason":"wrong_purpose"` and the
-others of C2, as C14 documents), where the gateway pulls and pushes. An unavailable JWKS or Redis is `503 upstream_unavailable`, never a pass. The checks
+(`event=internal_jwt_rejected reason=<code>`) and the audit event, and in the body on the two well-known paths (`"reason":"wrong_purpose"` and the
+others of C2, as C14 documents), where the gateway pulls and pushes, and on every path when `internal-jwt.header` is not `Authorization` or the
+intermediary check is on: the gateway keeps its cached intermediary token only when the body names a reason of the internal JWT. An unavailable JWKS or Redis is `503 upstream_unavailable`, never a pass. The checks
 that need only the token (up to the lifetime) run before the body is read; the one-time `jti` and the binding to the request run after it. The request
 body is read once (limit `max-request-body`, otherwise 413) and must be a single JSON object without repeated keys (otherwise 400),
 because the method and the tool name come from it: a JSON-RPC array or `{"name":"a","name":"b"}` could be read differently by the
@@ -150,7 +151,9 @@ containing `intermediary.audience`, `exp` (required) and `nbf` with a tolerance 
 purpose stays `wrong_purpose`. The token grants nothing: none of its claims reaches `CallerContext`, the policy or the audit event. It covers the MCP endpoint and
 the policy data, not the manifest. The check needs `internal-jwt.header` set to an `X-` name, because both tokens cannot share one header; the
 server does not start otherwise. The JWKS is cached for `intermediary.jwks-cache-ttl` (10 minutes) and an unknown `kid` fetches it again at most once per
-`intermediary.jwks-refresh-min-interval` (30 s); without a copy and without a reachable issuer the request gets `503`, as with the gateway JWKS.
+`intermediary.jwks-refresh-min-interval` (30 s). While the issuer cannot be reached the last copy is used for at most `intermediary.jwks-max-stale` (1 hour, raised to the TTL
+when shorter), so a key the issuer has rotated out stops verifying; without a usable copy the request gets `503`, as with the gateway JWKS. A failed fetch is logged as
+`event=intermediary_jwks_fetch_failed`. Keys with `use` other than `sig`, or with an `alg` other than the one in the token header, are not used.
 
 A JWT outside `Authorization` has no protection from the HTTP caching rules, so the filter adds `Cache-Control: no-store` to every answer to an
 authenticated path, refusals included. The manifest stays open: `GET /.well-known/mcp-manifest` needs no token, ignores an `Authorization` that arrives
@@ -246,6 +249,7 @@ aiwcorpo.mcp.platform:
       jwks-uri: https://intermediary.corp.local/jwks.json # https
       audience: mcp-jira                                  # must be in aud of the token
       algorithms: [RS256, PS256, ES256]                   # default, any subset
+      jwks-max-stale: 1h                                  # the last JWKS is used this long while the issuer is unreachable
     clock-skew: 30s                                       # at most 30 s
     max-lifetime: 60s                                     # at most 60 s
     replay-store: memory                                  # optional, memory | redis; unset: Redis when MCP_REDIS_HOST is set, else memory
