@@ -45,6 +45,16 @@ class ConnectorAdmissionTest {
     }
 
     @Test
+    void reservedBytesThatAreNegativeOrWouldOverflowAreARefusal() {
+        Budget budget = new Budget(10, Long.MAX_VALUE);
+        ServerLimits limits = new ServerLimits(2, 65_536);
+
+        assertThat(ConnectorLimits.admit(0, 0, -1, limits, budget).refusedAt()).isEqualTo(Scope.GLOBAL_BYTES);
+        assertThat(ConnectorLimits.admit(0, 0, Long.MAX_VALUE, limits, budget).refusedAt()).isEqualTo(Scope.GLOBAL_BYTES);
+        assertThat(ConnectorLimits.admit(0, 0, 0, limits, budget).admitted()).isTrue();
+    }
+
+    @Test
     void theReservedBytesStopTheNextOperation() {
         ConnectorAdmission admission = new ConnectorAdmission(new Budget(10, 100_000));
 

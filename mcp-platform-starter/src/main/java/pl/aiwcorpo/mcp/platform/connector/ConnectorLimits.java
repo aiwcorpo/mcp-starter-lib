@@ -88,7 +88,13 @@ public final class ConnectorLimits {
         if (inFlightTotal >= budget.maxInFlight()) {
             return Admission.refused(Scope.GLOBAL_COUNT);
         }
-        if (reservedBytes + limits.maxResponseBytes() > budget.maxInFlightBytes()) {
+        long wanted;
+        try {
+            wanted = Math.addExact(reservedBytes, limits.maxResponseBytes());
+        } catch (ArithmeticException e) {
+            return Admission.refused(Scope.GLOBAL_BYTES);
+        }
+        if (reservedBytes < 0 || wanted > budget.maxInFlightBytes()) {
             return Admission.refused(Scope.GLOBAL_BYTES);
         }
         return Admission.ADMITTED;
