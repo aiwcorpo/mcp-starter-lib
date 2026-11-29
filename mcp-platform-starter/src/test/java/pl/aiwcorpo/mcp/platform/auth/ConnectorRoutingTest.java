@@ -15,6 +15,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import pl.aiwcorpo.mcp.platform.connector.ConnectorPolicyData;
 import pl.aiwcorpo.mcp.platform.connector.ConnectorRegistry;
+import pl.aiwcorpo.mcp.platform.policy.PolicyData;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -25,6 +26,11 @@ class ConnectorRoutingTest {
     private static final String CALL = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search_pages\",\"arguments\":{}}}";
 
     private final AtomicReference<String> removed = new AtomicReference<>();
+    private final AtomicReference<Long> removedAtRevision = new AtomicReference<>();
+    private int removeStatus = 204;
+    private int acceptStatus = 200;
+    private String acceptJson = "{}";
+    private boolean approved = true;
 
     private final ConnectorRegistry registry = new ConnectorRegistry() {
         @Override
@@ -34,7 +40,7 @@ class ConnectorRoutingTest {
 
         @Override
         public boolean connectionApproved(String serverId) {
-            return true;
+            return approved;
         }
 
         @Override
@@ -44,13 +50,14 @@ class ConnectorRoutingTest {
 
         @Override
         public Answer acceptConfig(String serverId, long tokenRevision, byte[] body) {
-            return new Answer(200, "{}");
+            return new Answer(acceptStatus, acceptJson);
         }
 
         @Override
         public Answer removeConfig(String serverId, long tokenRevision) {
             removed.set(serverId);
-            return new Answer(204, null);
+            removedAtRevision.set(tokenRevision);
+            return new Answer(removeStatus, null);
         }
     };
 
@@ -60,6 +67,8 @@ class ConnectorRoutingTest {
             return JSON.readTree(in);
         }
     }
+
+    private static final String CONFIG_PATH = "/s/mcp-wiki/.well-known/mcp-connector-config";
 
     private MockFilterChain run(String vectorName, ConnectorPolicyData policyData, String method, String uri, String servletPath, String body,
                                 MockHttpServletResponse response) throws Exception {
@@ -117,5 +126,114 @@ class ConnectorRoutingTest {
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(chain.getRequest()).isNotNull();
         assertThat(chain.getRequest().getAttribute(InternalJwtFilter.SERVER_ID_ATTRIBUTE)).isEqualTo("mcp-wiki");
+    }
+
+    private static ConnectorPolicyData holding(String client) {
+        ConnectorPolicyData data = new ConnectorPolicyData();
+        data.accept("mcp-wiki", new PolicyData(9007199254740991L, Optional.empty(), "[]", List.of(client), List.of()));
+        return data;
+    }
+
+    @Test
+    void aDeleteOfTheConfigurationDropsTheServerAndItsPolicyData() throws Exception {
+        ConnectorPolicyData policyData = holding("claude-code");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("valid-connector-config-delete", policyData, "DELETE", CONFIG_PATH, CONFIG_PATH, null, response);
+
+        assertThat(response.getStatus()).isEqualTo(204);
+        assertThat(response.getContentAsByteArray()).isEmpty();
+        assertThat(removed.get()).isEqualTo("mcp-wiki");
+        assertThat(removedAtRevision.get()).isEqualTo(1795771800000L);
+        assertThat(policyData.revision("mcp-wiki")).isEmpty();
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @Test
+    void aDeleteTheApplicationRefusesKeepsThePolicyData() throws Exception {
+        removeStatus = 409;
+        ConnectorPolicyData policyData = holding("claude-code");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("valid-connector-config-delete", policyData, "DELETE", CONFIG_PATH, CONFIG_PATH, null, response);
+
+        assertThat(response.getStatus()).isEqualTo(409);
+        assertThat(policyData.revision("mcp-wiki")).isPresent();
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"GET", "PUT", "PATCH", "HEAD"})
+    void aMethodOtherThanPostAndDeleteDoesNotReachTheConfigurationHandler(String method) throws Exception {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("valid-connector-config-push", InternalJwtVectorsTest.currentPolicyData(), method, CONFIG_PATH, CONFIG_PATH,
+                "GET".equals(method) || "HEAD".equals(method) ? null : "{}", response);
+
+        // The classifier binds only POST and DELETE to the purpose connector-config, so the token of the push is refused for the
+        // other methods before the 405 of the filter could apply.
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(removed.get()).isNull();
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @Test
+    void aPushTheApplicationAnswersWithoutABodyIsRelayedAsItIs() throws Exception {
+        acceptStatus = 202;
+        acceptJson = null;
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("valid-connector-config-push", InternalJwtVectorsTest.currentPolicyData(), "POST", CONFIG_PATH, CONFIG_PATH,
+                "{}", response);
+
+        assertThat(response.getStatus()).isEqualTo(202);
+        assertThat(response.getContentAsByteArray()).isEmpty();
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @Test
+    void aPushTheApplicationRejectsIsRelayedWithItsBody() throws Exception {
+        acceptStatus = 400;
+        acceptJson = "{\"error\":\"config_rejected\"}";
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("valid-connector-config-push", InternalJwtVectorsTest.currentPolicyData(), "POST", CONFIG_PATH, CONFIG_PATH,
+                "{}", response);
+
+        assertThat(response.getStatus()).isEqualTo(400);
+        assertThat(JSON.readTree(response.getContentAsString(StandardCharsets.UTF_8))).isEqualTo(JSON.readTree(acceptJson));
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @Test
+    void aConnectionThatIsNotApprovedIsAnsweredBeforeTheApplicationSeesTheCall() throws Exception {
+        approved = false;
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("connector-aud-equals-path", InternalJwtVectorsTest.currentPolicyData(), "POST", "/s/mcp-wiki/mcp",
+                "/s/mcp-wiki/mcp", CALL, response);
+
+        assertThat(response.getStatus()).isEqualTo(503);
+        assertThat(JSON.readTree(response.getContentAsString(StandardCharsets.UTF_8)).get("error").asString())
+                .isEqualTo("connection_not_approved");
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @Test
+    void aClientTheListsForbidIsLeftToTheApplicationToRefuse() throws Exception {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("connector-aud-equals-path", holding("some-other-client"), "POST", "/s/mcp-wiki/mcp", "/s/mcp-wiki/mcp",
+                CALL, response);
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(chain.getRequest()).isNotNull();
+        assertThat(chain.getRequest().getAttribute(InternalJwtFilter.SERVER_ID_ATTRIBUTE)).isEqualTo("mcp-wiki");
+    }
+
+    @Test
+    void aStaleRevisionIsAnsweredByTheFilterWithBothRevisions() throws Exception {
+        ConnectorPolicyData policyData = new ConnectorPolicyData();
+        policyData.accept("mcp-wiki", new PolicyData(1, Optional.empty(), "[]", List.of("claude-code"), List.of()));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("connector-aud-equals-path", policyData, "POST", "/s/mcp-wiki/mcp", "/s/mcp-wiki/mcp", CALL, response);
+
+        assertThat(response.getStatus()).isEqualTo(409);
+        assertThat(JSON.readTree(response.getContentAsString(StandardCharsets.UTF_8)).get("error").asString()).isEqualTo("policy_data_stale");
+        assertThat(JSON.readTree(response.getContentAsString(StandardCharsets.UTF_8)).get("heldRevision").asLong()).isEqualTo(1);
+        assertThat(chain.getRequest()).isNull();
     }
 }
