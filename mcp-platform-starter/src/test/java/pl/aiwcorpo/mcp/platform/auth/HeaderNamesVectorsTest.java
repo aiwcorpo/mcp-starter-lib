@@ -15,7 +15,7 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Every vector of {@code test-vectors/header-name} of mcp-contracts that concerns the header of the internal JWT. */
+/** Every vector of {@code test-vectors/header-name} of mcp-contracts that concerns the header of the internal JWT; the other uses (foreign server authentication, discovery) are not the starter's. */
 class HeaderNamesVectorsTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -34,7 +34,10 @@ class HeaderNamesVectorsTest {
         List<Vector> vectors = new ArrayList<>();
         for (Resource resource : resources) {
             try (InputStream in = resource.getInputStream()) {
-                vectors.add(new Vector(resource.getFilename(), JSON.readTree(in)));
+                JsonNode data = JSON.readTree(in);
+                if ("jwt-header".equals(data.get("input").get("use").asString())) {
+                    vectors.add(new Vector(resource.getFilename(), data));
+                }
             }
         }
         vectors.sort(Comparator.comparing(Vector::name));
@@ -42,9 +45,8 @@ class HeaderNamesVectorsTest {
     }
 
     @Test
-    void theWholeDirectoryIsRead() throws IOException {
+    void everyVectorForTheJwtHeaderIsRead() throws IOException {
         assertThat(vectors()).hasSize(EXPECTED_VECTORS);
-        assertThat(vectors()).allSatisfy(v -> assertThat(v.data().get("input").get("use").asString()).isEqualTo("jwt-header"));
     }
 
     @ParameterizedTest(name = "{0}")
