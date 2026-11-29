@@ -14,7 +14,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import pl.aiwcorpo.mcp.platform.connector.ConnectorPolicyData;
+import pl.aiwcorpo.mcp.platform.connector.ConnectorRegistry;
+import pl.aiwcorpo.mcp.platform.policy.PolicyData;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -38,8 +42,8 @@ class InternalJwtVectorsTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String ROOT = "mcp-contracts/test-vectors/";
 
-    /** Files in test-vectors/jwt of mcp-contracts 8.1.0: the 95 of 8.0.0, 4 for a header of the internal JWT and 6 for the intermediary's token. */
-    private static final int EXPECTED_VECTORS = 105;
+    /** Files in test-vectors/jwt of mcp-contracts 9.0.0: the 105 of 8.1.0 and 20 for the receiver in connector mode (path server, purpose, prompt claim). */
+    private static final int EXPECTED_VECTORS = 125;
 
     record Vector(String name, JsonNode data) {
         @Override
@@ -65,7 +69,48 @@ class InternalJwtVectorsTest {
     private static boolean opensTheManifest(Vector vector) {
         JsonNode request = vector.data().get("request");
         return "http".equals(request.get("kind").asString()) && "GET".equals(request.get("method").asString())
-                && "/.well-known/mcp-manifest".equals(request.get("path").asString());
+                && ("/.well-known/mcp-manifest".equals(request.get("path").asString())
+                || request.get("path").asString().matches("/s/[^/]+/\\.well-known/mcp-manifest"));
+    }
+
+    private static boolean isConnector(JsonNode settings) {
+        return "connector".equals(settings.path("receiverMode").asString(""));
+    }
+
+    /** The servers the connector vectors address all hold a configuration and an approved connection; the policy data is as new as any token. */
+    static final ConnectorRegistry REGISTRY = new ConnectorRegistry() {
+        @Override
+        public boolean configHeld(String serverId) {
+            return true;
+        }
+
+        @Override
+        public boolean connectionApproved(String serverId) {
+            return true;
+        }
+
+        @Override
+        public Optional<String> manifest(String serverId) {
+            return Optional.of("{\"serverId\":\"" + serverId + "\"}");
+        }
+
+        @Override
+        public Answer acceptConfig(String serverId, long tokenRevision, byte[] body) {
+            return new Answer(200, "{\"accepted\":true}");
+        }
+
+        @Override
+        public Answer removeConfig(String serverId, long tokenRevision) {
+            return new Answer(204, null);
+        }
+    };
+
+    static ConnectorPolicyData currentPolicyData() {
+        ConnectorPolicyData data = new ConnectorPolicyData();
+        for (String server : List.of("mcp-wiki", "mcp-docs")) {
+            data.accept(server, new PolicyData(9007199254740991L, Optional.empty(), "[]", List.of("claude-code"), List.of()));
+        }
+        return data;
     }
 
     static Stream<Arguments> allVectors() throws IOException {
@@ -182,7 +227,8 @@ class InternalJwtVectorsTest {
         InternalJwtFilter filter = new InternalJwtFilter(verifierFor(settings), List.of("/actuator/health"), 1024 * 1024, null,
                 new MissingTokenEventLimiter(MissingTokenEventLimiter.DEFAULT_PER_SECOND, System::nanoTime,
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
-                jwtHeader, intermediaryFor(settings));
+                jwtHeader, intermediaryFor(settings), isConnector(settings) ? REGISTRY : null,
+                isConnector(settings) ? currentPolicyData() : null);
         MockHttpServletRequest request = httpRequestFor(data.get("request"));
         boolean customHeader = !"Authorization".equals(jwtHeader);
         if (!data.get("token").isNull()) {
@@ -203,7 +249,14 @@ class InternalJwtVectorsTest {
         filter.doFilter(request, response, chain);
 
         int expected = data.get("expected").get("httpStatus").asInt();
-        if (expected == 200 && isServedByNoOne(data.get("request"))) {
+        if (expected == 200 && opensTheManifest(vector) && isConnector(settings)) {
+            assertThat(chain.getRequest()).as("the connector answers its manifest itself").isNull();
+            assertThat(response.getStatus()).isEqualTo(200);
+            assertThat(response.getContentAsString()).contains("\"serverId\":\"mcp-wiki\"");
+        } else if (expected == 200 && isConnector(settings) && data.get("request").path("path").asString().endsWith("/.well-known/mcp-connector-config")) {
+            assertThat(chain.getRequest()).as("the connector takes the configuration itself").isNull();
+            assertThat(response.getStatus()).isIn(200, 204);
+        } else if (expected == 200 && isServedByNoOne(data.get("request")) && !isConnector(settings)) {
             // The token is valid (the verifier test above says so), but the starter serves no resources yet: it answers -32601 itself.
             assertThat(chain.getRequest()).as("resources are not served, the request must not reach the MCP endpoint").isNull();
             assertThat(response.getStatus()).isEqualTo(200);
@@ -238,7 +291,11 @@ class InternalJwtVectorsTest {
                 Duration.ofSeconds(settings.get("maxLifetimeSeconds").asLong()),
                 settings.get("allowTestKeys").asBoolean(),
                 settings.path("devstackProfile").asBoolean(false),
-                "adapter".equals(settings.path("receiverMode").asString("")) ? ReceiverMode.ADAPTER : ReceiverMode.NATIVE),
+                switch (settings.path("receiverMode").asString("")) {
+                    case "adapter" -> ReceiverMode.ADAPTER;
+                    case "connector" -> ReceiverMode.CONNECTOR;
+                    default -> ReceiverMode.NATIVE;
+                }),
                 JwksGatewayKeys.of(jwks), store, clock, null);
     }
 
@@ -256,6 +313,11 @@ class InternalJwtVectorsTest {
 
     /** The binding a server (or, for the broker's vectors, the broker) derives from the request. */
     static RequestBinding bindingFor(JsonNode request) {
+        RequestBinding binding = bindingWithoutServer(request);
+        return request.has("pathServerId") ? binding.underServer(request.get("pathServerId").asString()) : binding;
+    }
+
+    private static RequestBinding bindingWithoutServer(JsonNode request) {
         String rid = request.get("xRequestId").asString();
         String method = request.get("method").asString();
         if ("jsonrpc".equals(request.get("kind").asString())) {
@@ -267,6 +329,9 @@ class InternalJwtVectorsTest {
             }
             if (McpRequestClassifier.RESOURCE_LIST_METHODS.contains(method)) {
                 return RequestBinding.resourceList(rid);
+            }
+            if ("prompts/get".equals(method) && request.has("pathServerId")) {
+                return RequestBinding.promptGet(request.get("promptName").asString(), rid);
             }
             return McpRequestClassifier.PROTOCOL_METHODS.contains(method)
                     ? RequestBinding.protocol(rid) : RequestBinding.other(rid);
@@ -280,8 +345,13 @@ class InternalJwtVectorsTest {
         if ("GET".equals(method) && "/v1/systems".equals(path)) {
             return RequestBinding.protocol(rid);
         }
-        if ("POST".equals(method) && "/.well-known/mcp-policy-data".equals(path)) {
+        String inner = request.has("pathServerId") ? path.substring(("/s/" + request.get("pathServerId").asString()).length()) : path;
+        if ("POST".equals(method) && "/.well-known/mcp-policy-data".equals(inner)) {
             return RequestBinding.policyData(rid);
+        }
+        if (request.has("pathServerId") && ("POST".equals(method) || "DELETE".equals(method))
+                && "/.well-known/mcp-connector-config".equals(inner)) {
+            return RequestBinding.connectorConfig(rid);
         }
         return RequestBinding.other(rid);
     }
@@ -289,8 +359,9 @@ class InternalJwtVectorsTest {
     static MockHttpServletRequest httpRequestFor(JsonNode request) {
         MockHttpServletRequest http;
         if ("jsonrpc".equals(request.get("kind").asString())) {
-            http = new MockHttpServletRequest("POST", "/mcp");
-            http.setServletPath("/mcp");
+            String mcpPath = request.has("pathServerId") ? "/s/" + request.get("pathServerId").asString() + "/mcp" : "/mcp";
+            http = new MockHttpServletRequest("POST", mcpPath);
+            http.setServletPath(mcpPath);
             String method = request.get("method").asString();
             String body = "tools/call".equals(method)
                     ? "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\""
@@ -298,6 +369,9 @@ class InternalJwtVectorsTest {
                     : "resources/read".equals(method)
                     ? "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\""
                             + request.get("uri").asString() + "\"}}"
+                    : "prompts/get".equals(method) && request.has("promptName")
+                    ? "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/get\",\"params\":{\"name\":\""
+                            + request.get("promptName").asString() + "\"}}"
                     : "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method + "\"}";
             http.setContent(body.getBytes(StandardCharsets.UTF_8));
             http.setContentType("application/json");

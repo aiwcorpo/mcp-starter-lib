@@ -71,7 +71,7 @@ public class PlatformConfigurationGuard implements InitializingBean {
     static final Pattern SYSTEM_ID = contractPattern("SystemId");
 
     /** {@code common.schema.json#/$defs/ServerId}: {@code mcp-<system>}. */
-    private static final Pattern SERVER_ID = contractPattern("ServerId");
+    public static final Pattern SERVER_ID = contractPattern("ServerId");
 
     private final McpPlatformProperties properties;
     private final Environment environment;

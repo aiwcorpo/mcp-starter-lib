@@ -12,8 +12,17 @@ package pl.aiwcorpo.mcp.platform.auth;
  *                        string there is bound to {@code null}, which no token can equal
  * @param unsupportedFamily for {@link Kind#UNSUPPORTED}: the method family ({@code prompts/*}) that is refused after the token is
  *                        verified, otherwise {@code null}
+ * @param promptName      {@code params.name} of a {@code prompts/get} at a receiver in connector mode, otherwise {@code null}
+ * @param pathServerId    the {@code <serverId>} of {@code /s/<serverId>/} a receiver in connector mode served the request under, which the
+ *                        {@code aud} must equal; {@code null} at a receiver of one server
  */
-public record RequestBinding(Kind kind, String toolName, String requestIdHeader, String resourceUri, String unsupportedFamily) {
+public record RequestBinding(Kind kind, String toolName, String requestIdHeader, String resourceUri, String unsupportedFamily,
+                             String promptName, String pathServerId) {
+
+    /** A binding of a receiver of one server: no prompt and no path server. */
+    public RequestBinding(Kind kind, String toolName, String requestIdHeader, String resourceUri, String unsupportedFamily) {
+        this(kind, toolName, requestIdHeader, resourceUri, unsupportedFamily, null, null);
+    }
 
     /** A binding without a resource URI and without a refused method family: every kind the contract knew before 8.0.0. */
     public RequestBinding(Kind kind, String toolName, String requestIdHeader) {
@@ -23,6 +32,7 @@ public record RequestBinding(Kind kind, String toolName, String requestIdHeader,
     /** Value of {@code use} for every request that is not the policy data endpoint (CC-249). */
     public static final String PURPOSE_CALL = "call";
     public static final String PURPOSE_POLICY_DATA = "policy-data";
+    public static final String PURPOSE_CONNECTOR_CONFIG = "connector-config";
 
     public enum Kind {
         /** {@code tools/call}: user variant only, {@code tool} required and equal to {@code params.name}. */
@@ -48,6 +58,10 @@ public record RequestBinding(Kind kind, String toolName, String requestIdHeader,
          * {@code resources/*} other than the three above): verified like {@link #OTHER}, then refused by {@link InternalJwtFilter}.
          */
         UNSUPPORTED,
+        /** {@code prompts/get} at a receiver in connector mode (CC-275): user variant only, {@code prompt} required and equal to {@code params.name}. */
+        PROMPT_GET,
+        /** POST or DELETE of {@code /s/<serverId>/.well-known/mcp-connector-config}: service variant only, purpose {@code connector-config}. */
+        CONNECTOR_CONFIG,
         /** Everything else: user variant only, {@code tool} absent. */
         OTHER
     }
@@ -80,6 +94,19 @@ public record RequestBinding(Kind kind, String toolName, String requestIdHeader,
         return new RequestBinding(Kind.OTHER, null, requestIdHeader);
     }
 
+    public static RequestBinding promptGet(String promptName, String requestIdHeader) {
+        return new RequestBinding(Kind.PROMPT_GET, null, requestIdHeader, null, null, promptName, null);
+    }
+
+    public static RequestBinding connectorConfig(String requestIdHeader) {
+        return new RequestBinding(Kind.CONNECTOR_CONFIG, null, requestIdHeader);
+    }
+
+    /** The same binding for a request served under {@code /s/<serverId>/}. */
+    public RequestBinding underServer(String serverId) {
+        return new RequestBinding(kind, toolName, requestIdHeader, resourceUri, unsupportedFamily, promptName, serverId);
+    }
+
     public static RequestBinding toolScoped(String requestIdHeader) {
         return new RequestBinding(Kind.TOOL_SCOPED, null, requestIdHeader);
     }
@@ -88,12 +115,13 @@ public record RequestBinding(Kind kind, String toolName, String requestIdHeader,
     String purpose() {
         return switch (kind) {
             case POLICY_DATA -> PURPOSE_POLICY_DATA;
+            case CONNECTOR_CONFIG -> PURPOSE_CONNECTOR_CONFIG;
             default -> PURPOSE_CALL;
         };
     }
 
     boolean serviceVariantAllowed() {
-        return kind == Kind.PROTOCOL || kind == Kind.POLICY_DATA || kind == Kind.RESOURCE_LIST;
+        return kind == Kind.PROTOCOL || kind == Kind.POLICY_DATA || kind == Kind.RESOURCE_LIST || kind == Kind.CONNECTOR_CONFIG;
     }
 
     boolean toolRequired() {

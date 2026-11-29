@@ -34,6 +34,9 @@ final class McpRequestClassifier {
     /** C14: the policy data the gateway pushes, with a token of purpose {@code policy-data}. */
     static final String POLICY_DATA_PATH = "/.well-known/mcp-policy-data";
 
+    /** C14: the configuration the gateway pushes to a receiver in connector mode, with a token of purpose {@code connector-config}. */
+    static final String CONNECTOR_CONFIG_PATH = "/.well-known/mcp-connector-config";
+
     static final class InvalidRequestException extends Exception {
         InvalidRequestException() {
             super("request body is not a single JSON object", null, false, false);
@@ -51,6 +54,18 @@ final class McpRequestClassifier {
      */
     static RequestBinding classify(String httpMethod, String path, byte[] body, String requestIdHeader)
             throws InvalidRequestException {
+        return classify(httpMethod, path, body, requestIdHeader, false);
+    }
+
+    /**
+     * @param connector a receiver in connector mode: {@code path} is the part after {@code /s/<serverId>}, the configuration path is
+     *                  recognized and {@code prompts/get} is a request of its own
+     */
+    static RequestBinding classify(String httpMethod, String path, byte[] body, String requestIdHeader, boolean connector)
+            throws InvalidRequestException {
+        if (connector && CONNECTOR_CONFIG_PATH.equals(path) && ("POST".equals(httpMethod) || "DELETE".equals(httpMethod))) {
+            return RequestBinding.connectorConfig(requestIdHeader);
+        }
         // The policy data endpoint first: its body is a JSON object with no JSON-RPC method, and it must
         // not be mistaken for a message of the MCP endpoint (nor the other way round).
         if ("POST".equals(httpMethod) && POLICY_DATA_PATH.equals(path)) {
@@ -79,6 +94,11 @@ final class McpRequestClassifier {
             }
             if (RESOURCE_LIST_METHODS.contains(name)) {
                 return RequestBinding.resourceList(requestIdHeader);
+            }
+            if (connector && "prompts/get".equals(name)) {
+                JsonNode params = message.get("params");
+                JsonNode prompt = params == null ? null : params.get("name");
+                return RequestBinding.promptGet(prompt != null && prompt.isString() ? prompt.asString() : null, requestIdHeader);
             }
             for (String family : UNSUPPORTED_FAMILIES) {
                 if (name.startsWith(family)) {
