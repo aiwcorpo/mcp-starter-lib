@@ -12,7 +12,17 @@ import org.springframework.context.annotation.Bean;
 public class PlatformAdapterPolicyAutoConfiguration {
 
     @Bean
-    AdapterPolicyDataEndpoint adapterPolicyDataEndpoint() {
-        return new AdapterPolicyDataEndpoint();
+    AdapterPolicyData adapterPolicyData() {
+        return new AdapterPolicyData();
+    }
+
+    @Bean
+    AdapterPolicyDataEndpoint adapterPolicyDataEndpoint(AdapterPolicyData data) {
+        return new AdapterPolicyDataEndpoint(data);
+    }
+
+    @Bean
+    AdapterPolicyDataStaleFilter adapterPolicyDataStaleFilter(AdapterPolicyData data) {
+        return new AdapterPolicyDataStaleFilter(data);
     }
 }
