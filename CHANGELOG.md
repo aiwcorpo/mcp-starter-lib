@@ -4,6 +4,17 @@ Format: wersje SemVer; kolejność od najnowszej. Przed 3.0.0 wersje `alpha` i `
 `v3.0.0-beta-N`) nie gwarantują zgodności między sobą.
 Linia `mcp-platform` (3.x, 4.x) nie ma związku z wersją `mcp-contracts` (BOM zarządza obiema).
 
+## Unreleased
+
+Receiver of `mcp-contracts` 8.1.0 (target 5.1.0). Additive: with no new setting the starter behaves as 5.0.0.
+
+- `internal-jwt.header` (default `Authorization`): the header the internal JWT is read from. With an `X-` name the JWT is read only from it (one occurrence, a bare compact JWS) and
+  never from `Authorization`; the checks of the token are unchanged. The name follows the reserved list of the contracts (`HeaderNames`); a name outside the rule stops the start.
+- `internal-jwt.intermediary.*` (`issuer`, `jwks-uri`, `audience`, `algorithms`, JWKS cache and timeouts): optional verification of the token an intermediary sends in
+  `Authorization: Bearer`, after the internal JWT. New rejection reasons `intermediary_token_missing` and `intermediary_token_invalid` (`InternalJwtRejection`, audit event `authentication`). The check needs an `X-` header above.
+- `Cache-Control: no-store` on every answer of the filter to an authenticated path. The manifest stays open, ignores an `Authorization` that arrives and keeps `Cache-Control: no-store`.
+- Contracts 8.1.0 (BOM, starter, test module): 105 jwt vectors and the 14 `header-name` vectors run in the tests.
+
 ## 5.0.0 - 2026-11-25
 
 Receiver of `mcp-contracts` 8.0.0 (CC-258 ... CC-266). A **major** change (5.0.0): record constructors and enums of public types change, a server can now refuse to start, and contracts 8.0.0 is

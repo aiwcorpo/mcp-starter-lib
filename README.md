@@ -134,6 +134,28 @@ body is read once (limit `max-request-body`, otherwise 413) and must be a single
 because the method and the tool name come from it: a JSON-RPC array or `{"name":"a","name":"b"}` could be read differently by the
 MCP transport.
 
+**Where the internal JWT is read from, and the token of an intermediary.** By default the JWT is in `Authorization: Bearer <JWT>`. A server
+that runs behind an intermediary which wants a token of its own in `Authorization` sets `internal-jwt.header` to the name the gateway has
+as `jwtHeader` for this server (for example `X-Gateway-Token`). Then the JWT is read only from that header: exactly one occurrence, the compact JWS
+without a scheme (two occurrences, a value with a space or a `Bearer ` prefix is `malformed`, no header is `missing_token`), and a token in
+`Authorization` is never taken for the internal JWT. Every check above is unchanged. The name is `Authorization` or an `X-` name that is not
+reserved; the list of reserved names (`Host`, `Cookie`, `Cache-Control`, `Mcp-Session-Id`, the prefixes `X-MCP-`, `X-Forwarded-` and
+`X-Original-` and the rest of `HeaderName` in `schemas/common.schema.json` of the contracts) is the one the gateway applies to what an administrator
+configures. A name outside the rule stops the start.
+
+Verification of the intermediary's token is optional and on while `internal-jwt.intermediary.issuer` is set. It reads `Authorization: Bearer <token>`
+(no header is `intermediary_token_missing`, anything else wrong with the token is `intermediary_token_invalid`, both `401`): the signature by the
+JWKS at `intermediary.jwks-uri` (`RS256`, `PS256`, `ES256`, narrowed with `intermediary.algorithms`), `iss` equal to `intermediary.issuer`, `aud`
+containing `intermediary.audience`, `exp` (required) and `nbf` with a tolerance of 30 s. It runs after the internal JWT, so a token of the wrong
+purpose stays `wrong_purpose`. The token grants nothing: none of its claims reaches `CallerContext`, the policy or the audit event. It covers the MCP endpoint and
+the policy data, not the manifest. The check needs `internal-jwt.header` set to an `X-` name, because both tokens cannot share one header; the
+server does not start otherwise. The JWKS is cached for `intermediary.jwks-cache-ttl` (10 minutes) and an unknown `kid` fetches it again at most once per
+`intermediary.jwks-refresh-min-interval` (30 s); without a copy and without a reachable issuer the request gets `503`, as with the gateway JWKS.
+
+A JWT outside `Authorization` has no protection from the HTTP caching rules, so the filter adds `Cache-Control: no-store` to every answer to an
+authenticated path, refusals included. The manifest stays open: `GET /.well-known/mcp-manifest` needs no token, ignores an `Authorization` that arrives
+(a token of the intermediary included) and answers `Cache-Control: no-store` as well.
+
 Only the exact paths in `internal-jwt.unauthenticated-paths` (by default `/actuator/health`, `/actuator/health/liveness`,
 `/actuator/health/readiness`) pass without a JWT, compared with the path normalized by the container and only when the raw URI is
 exactly that path: a URI with `;`, `..`, `%`, `\` or `//` always goes through full verification. Patterns (`/**`) cannot be
@@ -218,6 +240,12 @@ aiwcorpo.mcp.platform:
     jwks-cache-ttl: 10m
     jwks-max-stale: 1h                                    # longer without a JWKS -> 503
     jwks-refresh-min-interval: 30s                        # an unknown kid fetches the JWKS at most once per 30 s
+    header: Authorization                                 # default; behind an intermediary an X- name, e.g. X-Gateway-Token (same as the gateway's jwtHeader)
+    intermediary:                                         # optional check of the intermediary's token in Authorization; needs an X- header above
+      issuer: https://intermediary.corp.local             # setting it turns the check on
+      jwks-uri: https://intermediary.corp.local/jwks.json # https
+      audience: mcp-jira                                  # must be in aud of the token
+      algorithms: [RS256, PS256, ES256]                   # default, any subset
     clock-skew: 30s                                       # at most 30 s
     max-lifetime: 60s                                     # at most 60 s
     replay-store: memory                                  # optional, memory | redis; unset: Redis when MCP_REDIS_HOST is set, else memory
@@ -285,6 +313,8 @@ The server does not start when:
 - `server-id`, `jwks-uri` or `connect-url` is missing, or `clock-skew`/`max-lifetime` exceed the C2 limits;
 - `server-id` is not `mcp-<system>` with a `SystemId` of the contracts (lower case letters and digits, 2 to 31 characters; the pattern is
   read from `common.schema.json` in the contracts jar). The systems themselves are not a list: a new system needs no change here;
+- `internal-jwt.header` is not `Authorization` or an unreserved `X-` name, or `internal-jwt.intermediary` is incomplete (`issuer`, `jwks-uri` and `audience`
+  go together), its `jwks-uri` is not https outside the `dev` profile, or it is set while `header` is `Authorization`;
 - `unauthenticated-paths` contains anything other than `/actuator/health`, `/actuator/health/liveness`,
   `/actuator/health/readiness`; the MCP protocol is anything other than `STREAMABLE`;
 - `manifest.version` (SemVer) is missing, `manifest.internal-url` is set and is not an http(s) URL, or
@@ -631,7 +661,7 @@ the audit write: a mismatch is the C10 `internal_error`, a C8 event with `outcom
 **Audit of rejections.** A rejected request (a missing or bad JWT, a token of the wrong purpose, an unavailable JWKS or jti store) leaves in the C8
 audit an `authentication` event (`outcome=denied`, `reason` = the rejection code) with only the fields allowed in the contracts
 (CC-071, CC-120), without `sub`, `client`, `tool` from an unverified token. The reasons are the codes from the JWT vectors (`wrong_purpose`
-included) and, with `errorCode: upstream_unavailable` (a 503 response),
+included; with the intermediary check also `intermediary_token_missing` and `intermediary_token_invalid`) and, with `errorCode: upstream_unavailable` (a 503 response),
 `jwks_unavailable` and `replay_store_unavailable` (the `jti` store, Redis or the bounded memory when it is full). For requests refused without any key (`missing_token`: a
 missing or empty header; `malformed`: a foreign scheme, not three segments, a JWT header that is not an object; `alg_not_allowed` and
 `unknown_kid` from the unverified header; `bad_signature`, which needs only a `kid` of the public JWKS), the process
