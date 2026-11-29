@@ -1101,6 +1101,11 @@ is not called, the answer is `upstream_unavailable` and the audit reason is `con
 `Budget.defaults()` is 64 operations and 268435456 bytes, which the connector application reads from `MCP_CONNECTOR_MAX_IN_FLIGHT` and
 `MCP_CONNECTOR_MAX_IN_FLIGHT_BYTES`; the starter does not read those variables itself.
 
+Which server a request is for. The application reads `serverId` from the request attribute `InternalJwtFilter.SERVER_ID_ATTRIBUTE`
+(`pl.aiwcorpo.mcp.platform.auth`), which the filter sets after it verified the token, and never parses the path itself. The filter routes on
+the raw URI and answers `404` to any spelling the servlet container would rewrite (`;x=1`, `//`, `%6D`, `..`), so a path variable of the
+application can name a different server than the one the token was checked for. The attribute is the one the token's `aud` equals.
+
 The client check in connector mode: call `ConnectorPolicyData.decide(serverId, true, prv, method, azp, pty)` for `tools/call`,
 `resources/read` and `prompts/get` before any work. The reason `policy_forbid` is answered as C10 `access_denied` for a tool and as
 `-32602` in the bytes of a native server for a read and a prompt, with the audit reason `policy_forbid`.
