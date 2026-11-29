@@ -98,7 +98,9 @@ public class PlatformConfigurationGuard implements InitializingBean {
         McpPlatformProperties.InternalJwt jwt = properties.getInternalJwt();
 
         String serverId = properties.getServerId();
-        if (serverId == null || !SERVER_ID.matcher(serverId).matches()) {
+        // A connector has no server id of its own: the audience of a token is the server of the path.
+        boolean connector = jwt.getReceiverMode() == pl.aiwcorpo.mcp.platform.auth.ReceiverMode.CONNECTOR;
+        if (!connector && (serverId == null || !SERVER_ID.matcher(serverId).matches())) {
             problems.add("aiwcorpo.mcp.platform.server-id must be set to mcp-<system>, with a system of lower case letters and digits "
                     + "(" + SERVER_ID.pattern() + "): it is the aud of the internal JWT");
         }

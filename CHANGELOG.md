@@ -18,6 +18,19 @@ Receiver of `mcp-contracts` 8.1.0 (target 5.1.0). Additive: with no new setting 
 - `ManifestGenerator.CONTRACTS_VERSION` is read from the mcp-contracts jar on the classpath (release part of its version), 8.1.0 for this line.
 - Contracts 8.1.0 (BOM, starter, test module): 105 jwt vectors and the 14 `header-name` vectors run in the tests.
 
+Receiver of `mcp-contracts` 9.0.0 (line K), step 1: the connector receiver mode. Additive; `receiver-mode` stays `native` by default and a server on the starter is unchanged.
+
+- `internal-jwt.receiver-mode: connector`: one process serves many foreign servers under `/s/<serverId>/` (`mcp`, `.well-known/mcp-manifest`, `.well-known/mcp-policy-data`,
+  `.well-known/mcp-connector-config`), with the order of answers of the contracts (`404` for a segment that is not a `ServerId` and for everything at the origin, open manifest only at the exact path,
+  `401`, the configuration path, `409 config_missing`, `503 connection_not_approved`, `409 policy_data_stale`). See the README section on the receiver mode.
+- `ConnectorRegistry` (interface the application implements: configuration held, approval of the connection, manifest, accept and remove a configuration) and `ConnectorPolicyData` (policy
+  data per `serverId`, the gate of `PolicyDataGate.decideWithoutPolicies`). `InternalJwtFilter` takes both in a new constructor.
+- `aud` is checked against the `serverId` of the path (`RequestBinding.pathServerId`); purpose `connector-config` and the `prompt` claim (`prompt_missing`, `prompt_not_allowed`, `prompt_mismatch`
+  in `InternalJwtRejection`); `ReceiverMode.CONNECTOR`. `RequestBinding` gets `promptName` and `pathServerId` (the five-argument constructor stays).
+- In this mode no `server-id` is required, and the single-server manifest and policy beans are not created.
+- `AuditLogger.authenticationDenied(serverId, ...)` writes the event for the server the request was addressed to.
+- Tests: 125 jwt vectors (20 new), the 13 `receiver` vectors of `connector-config` through the filter, the 34 `policy-data-gate` vectors (receiver mode `connector` and `adapter` through `decideWithoutPolicies`).
+
 ## 5.0.0 - 2026-11-25
 
 Receiver of `mcp-contracts` 8.0.0 (CC-258 ... CC-266). A **major** change (5.0.0): record constructors and enums of public types change, a server can now refuse to start, and contracts 8.0.0 is

@@ -41,11 +41,11 @@ public enum InternalJwtRejection {
     HEADER_NOT_ALLOWED("alg_not_allowed"),
     /** The token's {@code use} is not the purpose of the endpoint (CC-249): a call token at the manifest, a policy-data token at {@code tools/call}, ... */
     WRONG_PURPOSE("wrong_purpose"),
-    /** {@code prompts/get} at a receiver in connector mode with a token that has no {@code prompt} claim (CC-275). */
+    /** {@code prompts/get} at a receiver in connector mode with a token that has no {@code prompt} claim. */
     PROMPT_MISSING("prompt_missing"),
-    /** A {@code prompt} claim at a request other than {@code prompts/get} (CC-275). */
+    /** A {@code prompt} claim at a request other than {@code prompts/get}. */
     PROMPT_NOT_ALLOWED("prompt_not_allowed"),
-    /** The token was issued for another prompt than {@code params.name} of the {@code prompts/get} (CC-275). */
+    /** The token was issued for another prompt than {@code params.name} of the {@code prompts/get}. */
     PROMPT_MISMATCH("prompt_mismatch"),
     /** The check of the intermediary's token is on and {@code Authorization} carries none. */
     INTERMEDIARY_TOKEN_MISSING("intermediary_token_missing"),

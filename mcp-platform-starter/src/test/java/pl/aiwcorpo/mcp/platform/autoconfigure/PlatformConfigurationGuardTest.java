@@ -57,6 +57,18 @@ class PlatformConfigurationGuardTest {
     }
 
     @Test
+    void aConnectorStartsWithoutAServerIdButAnotherModeStillNeedsOne() {
+        McpPlatformProperties connector = valid();
+        connector.setServerId(null);
+        connector.getInternalJwt().setReceiverMode(pl.aiwcorpo.mcp.platform.auth.ReceiverMode.CONNECTOR);
+        McpPlatformProperties withoutServerId = valid();
+        withoutServerId.setServerId(null);
+
+        assertThatCode(() -> check(connector, production())).doesNotThrowAnyException();
+        assertThatThrownBy(() -> check(withoutServerId, production())).hasMessageContaining("server-id must be set to mcp-<system>");
+    }
+
+    @Test
     void theRemovedPolicyBundleSettingsStopTheStartWithThePointerToTheNewOnes() {
         MockEnvironment env = production().withProperty("aiwcorpo.mcp.platform.policy.main.url", "https://policies.internal/latest.json");
 

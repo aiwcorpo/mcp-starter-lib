@@ -6,7 +6,7 @@ import java.util.Optional;
  * What the application of a receiver in connector mode ({@code receiver-mode: connector}) tells the starter about the servers it fronts.
  * The starter routes {@code /s/<serverId>/...}, verifies the token with {@code aud} equal to the {@code serverId} of the path and keeps the
  * policy data and the {@code jti} values; the configuration of a server, its manifest and the state of the leg to the foreign server belong
- * to the application, which implements this interface (CC-278, CC-273).
+ * to the application, which implements this interface.
  *
  * <p>Every method is called on a request thread and must not block on the foreign server. The {@code serverId} always matches the
  * {@code ServerId} pattern of the contracts.

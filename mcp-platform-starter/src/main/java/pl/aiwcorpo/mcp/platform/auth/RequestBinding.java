@@ -58,7 +58,7 @@ public record RequestBinding(Kind kind, String toolName, String requestIdHeader,
          * {@code resources/*} other than the three above): verified like {@link #OTHER}, then refused by {@link InternalJwtFilter}.
          */
         UNSUPPORTED,
-        /** {@code prompts/get} at a receiver in connector mode (CC-275): user variant only, {@code prompt} required and equal to {@code params.name}. */
+        /** {@code prompts/get} at a receiver in connector mode: user variant only, {@code prompt} required and equal to {@code params.name}. */
         PROMPT_GET,
         /** POST or DELETE of {@code /s/<serverId>/.well-known/mcp-connector-config}: service variant only, purpose {@code connector-config}. */
         CONNECTOR_CONFIG,

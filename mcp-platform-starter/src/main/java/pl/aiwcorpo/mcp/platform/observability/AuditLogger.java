@@ -152,7 +152,7 @@ public class AuditLogger {
         authenticationDenied(componentId, reason, errorCode, latencyMs);
     }
 
-    /** As above for a receiver of many servers: {@code server} and {@code componentId} are the server the request was addressed to (CC-278). */
+    /** As above for a receiver of many servers: {@code server} and {@code componentId} are the server the request was addressed to. */
     public void authenticationDenied(String serverId, String reason, String errorCode, long latencyMs) {
         Map<String, Object> event = base("authentication", null, serverId);
         event.put("server", serverId);

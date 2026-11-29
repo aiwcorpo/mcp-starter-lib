@@ -8,7 +8,7 @@ import pl.aiwcorpo.mcp.manifest.PolicyDataGate;
 import pl.aiwcorpo.mcp.platform.policy.PolicyData;
 
 /**
- * The policy data of every server a receiver in connector mode fronts (CC-278): a revision, {@code allowedClients} and
+ * The policy data of every server a receiver in connector mode fronts: a revision, {@code allowedClients} and
  * {@code allowedAgentClients} per {@code serverId}, in memory. A foreign server has no policies, so there is no approved hash and the
  * {@code overrides} of a push are ignored; what is kept is what the gate needs ({@link PolicyDataGate#decideWithoutPolicies}).
  *

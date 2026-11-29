@@ -7,11 +7,14 @@ import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import pl.aiwcorpo.mcp.platform.autoconfigure.McpPlatformProperties;
 import pl.aiwcorpo.mcp.platform.autoconfigure.PlatformConfigurationGuard;
+import pl.aiwcorpo.mcp.platform.connector.ConnectorPolicyData;
+import pl.aiwcorpo.mcp.platform.connector.ConnectorRegistry;
 import org.springframework.core.env.Environment;
 import pl.aiwcorpo.mcp.platform.observability.AuditLogger;
 
@@ -50,7 +53,8 @@ public class PlatformAuthAutoConfiguration {
         if (template == null) {
             throw new IllegalStateException("internal-jwt.replay-store=redis needs Redis (spring.data.redis.*)");
         }
-        return new RedisJtiReplayStore(template, props.getServerId(), Clock.systemUTC());
+        return new RedisJtiReplayStore(template, props.getInternalJwt().getReceiverMode() == ReceiverMode.CONNECTOR ? "connector" : props.getServerId(),
+                Clock.systemUTC());
     }
 
     /** Redis only when asked for: an explicit {@code replay-store=redis}, or without a choice a configured {@code MCP_REDIS_HOST}. */
@@ -82,15 +86,30 @@ public class PlatformAuthAutoConfiguration {
                 keys, replayStore, Clock.systemUTC(), meters.getIfAvailable());
     }
 
+    /** The policy data of the servers of a connector, kept by the filter and read by the application's gate. */
+    @Bean
+    @ConditionalOnProperty(prefix = "aiwcorpo.mcp.platform.internal-jwt", name = "receiver-mode", havingValue = "connector")
+    ConnectorPolicyData connectorPolicyData() {
+        return new ConnectorPolicyData();
+    }
+
     @Bean
     InternalJwtFilter internalJwtFilter(McpPlatformProperties props, InternalJwtVerifier verifier, AuditLogger audit,
-                                        ObjectProvider<MeterRegistry> meters) {
+                                        ObjectProvider<MeterRegistry> meters, ObjectProvider<ConnectorRegistry> connectors,
+                                        ObjectProvider<ConnectorPolicyData> connectorPolicyData) {
         MissingTokenEventLimiter missingTokenEvents = new MissingTokenEventLimiter(
                 props.getInternalJwt().getMissingTokenEventsPerSecond(), System::nanoTime,
                 meters.getIfAvailable(SimpleMeterRegistry::new));
+        boolean connector = props.getInternalJwt().getReceiverMode() == ReceiverMode.CONNECTOR;
+        ConnectorRegistry registry = connector ? connectors.getIfAvailable() : null;
+        if (connector && registry == null) {
+            throw new IllegalStateException("receiver-mode: connector needs a ConnectorRegistry bean: the application holds the "
+                    + "configuration, the manifest and the state of the connection of every server it fronts");
+        }
         return new InternalJwtFilter(verifier, props.getInternalJwt().getUnauthenticatedPaths(),
                 props.getInternalJwt().getMaxRequestBody().toBytes(), audit, missingTokenEvents,
-                props.getInternalJwt().getHeader(), intermediaryVerifier(props.getInternalJwt().getIntermediary()));
+                props.getInternalJwt().getHeader(), intermediaryVerifier(props.getInternalJwt().getIntermediary()),
+                registry, connector ? connectorPolicyData.getObject() : null);
     }
 
     /** {@code null} while {@code intermediary.issuer} is unset; the guard has refused any other incomplete setting by then. */

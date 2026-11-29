@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode;
  *       {@code allowTestKeys}; a {@code dev-*} {@code kid} only in dev mode (the {@code devstack} profile and {@code allowTestKeys})</li>
  *   <li>ES256 signature</li>
  *   <li>claims valid against {@code internal-jwt.schema.json}</li>
- *   <li>{@code iss}, {@code aud == serverId}, with no exception</li>
+ *   <li>{@code iss}, {@code aud == serverId}, with no exception; in connector mode {@code aud} is the server of the path</li>
  *   <li>{@code exp} and {@code iat} within the clock skew, {@code exp - iat} at most the maximum lifetime</li>
  *   <li>{@code jti} not seen before (recorded until the end of the second {@code exp} + skew; one-time for every purpose)</li>
  *   <li>{@code use} equal to the purpose of the endpoint ({@code wrong_purpose}), before anything about the variant</li>

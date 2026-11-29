@@ -4,7 +4,7 @@ import java.util.Optional;
 import pl.aiwcorpo.mcp.platform.autoconfigure.PlatformConfigurationGuard;
 
 /**
- * Where a request of a receiver in connector mode points (CC-278): {@code /s/<serverId>} and what follows. The {@code serverId} segment is
+ * Where a request of a receiver in connector mode points: {@code /s/<serverId>} and what follows. The {@code serverId} segment is
  * matched as raw bytes against the {@code ServerId} pattern of the contracts, so {@code mcp%2Dwiki} is not one; a path that does not start with
  * a valid segment has no route and is {@code 404} without a body.
  *

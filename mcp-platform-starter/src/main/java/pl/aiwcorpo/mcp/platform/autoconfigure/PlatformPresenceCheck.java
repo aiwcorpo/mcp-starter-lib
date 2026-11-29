@@ -40,9 +40,9 @@ public class PlatformPresenceCheck implements ApplicationContextInitializer<Conf
      * active and they are not required.
      */
     public static List<String> requiredBeans(Environment environment) {
-        boolean adapter = Binder.get(environment).bind("aiwcorpo.mcp.platform.internal-jwt.receiver-mode", ReceiverMode.class)
-                .map(mode -> mode == ReceiverMode.ADAPTER).orElse(false);
-        return adapter ? REQUIRED_BEANS.stream().filter(name -> !ForeignToolPolicyCheck.POLICY_ENGINE_BEAN.equals(name)
+        boolean withoutPolicies = Binder.get(environment).bind("aiwcorpo.mcp.platform.internal-jwt.receiver-mode", ReceiverMode.class)
+                .map(mode -> mode != ReceiverMode.NATIVE).orElse(false);
+        return withoutPolicies ? REQUIRED_BEANS.stream().filter(name -> !ForeignToolPolicyCheck.POLICY_ENGINE_BEAN.equals(name)
                 && !ForeignToolPolicyCheck.RESOURCE_POLICY_BEAN.equals(name)).toList() : REQUIRED_BEANS;
     }
 

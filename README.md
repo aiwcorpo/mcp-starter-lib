@@ -253,7 +253,7 @@ aiwcorpo.mcp.platform:
     clock-skew: 30s                                       # at most 30 s
     max-lifetime: 60s                                     # at most 60 s
     replay-store: memory                                  # optional, memory | redis; unset: Redis when MCP_REDIS_HOST is set, else memory
-    receiver-mode: native                                 # native | adapter (adapter sidecar, CC-226)
+    receiver-mode: native                                 # native | adapter (adapter sidecar) | connector (many foreign servers under /s/<serverId>/)
     allow-test-keys: false                                # true only in the dev profile
     max-request-body: 4MB
     unauthenticated-paths: [/actuator/health, /actuator/health/liveness, /actuator/health/readiness]
@@ -1059,6 +1059,24 @@ a log, the `policyRevision` of the policy data the server decided with (a counte
   `CallerContext.mcpRisk()` and `mcpAction()` and replaces the substitute risk from the foreign server's hints. A value other than
   `READ_ONLY` is logged (`event=adapter_classification_not_read_only`) and counted
   (`mcp_adapter_classification_not_read_only_total{risk}`): after CC-227 the gateway will not send one.
+- `connector` (the connector, one process in front of many foreign servers; default off, a server on the starter never sets it): the
+  process serves each server under `/s/<serverId>/` and the gateway addresses it there.
+  - Routes: `POST|GET|DELETE /s/<serverId>/mcp`, `GET /s/<serverId>/.well-known/mcp-manifest` (open, only at that exact path),
+    `POST /s/<serverId>/.well-known/mcp-policy-data`, `POST|DELETE /s/<serverId>/.well-known/mcp-connector-config`. A segment that is
+    not a `ServerId` (matched as raw bytes, so `mcp%2Dwiki` is not one) is `404` without a body; so is everything at the origin,
+    `/.well-known/*` included.
+  - Order of the answer: segment, manifest, token (`401`), configuration path (works without a configuration), `409 config_missing`
+    (before any session is looked up), the policy data push, `503 connection_not_approved` at the MCP endpoint, `409 policy_data_stale`
+    for `tools/call`, `resources/read` and `prompts/get`.
+  - `aud` must equal the `serverId` of the path (`401 wrong_audience` otherwise); `jti` is one-time for the whole process. The purpose
+    `connector-config` is accepted only on the configuration path, with the service variant, and the intermediary check applies to it too.
+    `prompts/get` carries the `prompt` claim (`prompt_missing`, `prompt_not_allowed`, `prompt_mismatch`); a native server rejects it as
+    `invalid_claims`. `mcp_risk` and `mcp_action` are accepted but, unlike in `adapter`, not required.
+  - The application implements `ConnectorRegistry` (configuration held or not, approval of the connection, manifest, accepting and
+    removing a configuration) and the starter keeps the policy data per `serverId` (`ConnectorPolicyData`). No `server-id` is needed,
+    and the single-server manifest and policy beans are not created. The check of `azp` against the lists of the server
+    (`ConnectorPolicyData.decide`) is the application's, which answers a refusal in the bytes of a native server; the filter answers only
+    the `409`s. One replica: configuration, policy data, sessions and `jti` are in the memory of the process.
 
 `CallerContext` has two new components at the end (`mcpRisk`, `mcpAction`, `null` outside the sidecar); the constructor with eight
 arguments stays.
