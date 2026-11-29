@@ -770,8 +770,11 @@ refusal; the gateway then pushes and repeats the call once. The others are `upst
 - Scope ids the server cannot use (a type it does not declare, a local part that does not match its `scopePattern`) are skipped and
   reported, not hidden: `event=policy_data_scope_ignored` and `mcp_server_policy_data_scope_ignored_total{reason}`. The rest of the data is used.
 - Data that cannot be used by this server at all is `400` and the previous snapshot stays (`mcp_server_policy_data_rejected_total{reason="unusable"}`).
-- An adapter (`receiver-mode: adapter`) has no policies of the platform: its `POST /.well-known/mcp-policy-data` checks the shape of the document, remembers the
-  highest revision and answers `gate: ok`.
+- An adapter (`receiver-mode: adapter`) has no policies of the platform: its `POST /.well-known/mcp-policy-data` checks the shape of the document and keeps the
+  highest revision with `allowedClients` and `allowedAgentClients` (`AdapterPolicyData`; overrides are ignored), and answers `gate: ok`.
+  A `tools/call` without data, or with `prv` above the held revision, is `409 policy_data_stale` at the door; a client (`azp`) outside the
+  list that fits the token (`allowedClients` for a human, `allowedAgentClients` with `pty`) is refused where the tool runs, as C10
+  `access_denied` with a `policy_decision` audit event of reason `policy_forbid`, before the foreign server is called.
 
 The decision on `call` on a tool is the gateway's, and the server repeats it as defence in depth: for every tool call it evaluates the platform
 call policies of the contracts (`McpCedarSchema.platformPolicies()`) with the `Tool` built from its own manifest (`requiredGroup` is
@@ -1077,6 +1080,30 @@ a log, the `policyRevision` of the policy data the server decided with (a counte
     and the single-server manifest and policy beans are not created. The check of `azp` against the lists of the server
     (`ConnectorPolicyData.decide`) is the application's, which answers a refusal in the bytes of a native server; the filter answers only
     the `409`s. One replica: configuration, policy data, sessions and `jti` are in the memory of the process.
+
+### Multi-server mode: what the application provides
+
+A connector is an application on this starter with `aiwcorpo.mcp.platform.internal-jwt.receiver-mode: connector` and no `server-id`. The
+starter does the token, the routing and the policy data; everything that belongs to a foreign server is the application's.
+
+| Piece | Where | What it is |
+|---|---|---|
+| `ConnectorRegistry` | bean the application defines, required (the start fails without it) | `configHeld`, `connectionApproved`, `manifest` (empty means `503 catalog_pending`), `acceptConfig(serverId, prv, body)`, `removeConfig(serverId, prv)`; the last two return an `Answer(status, json)` |
+| `ConnectorPolicyData` | bean of the starter | revision and client lists per `serverId`; `decide(...)` is the gate, `forget(serverId)` is called when a configuration is dropped |
+| `ConnectorLimits` | static decisions | `fitsBudget(limits, budget)` for a configuration, `admit(...)` for one operation |
+| `ConnectorAdmission` | the application creates one per process | live counters behind `admit`; `tryAcquire(serverId, limits)` returns a `Permit` to close when the operation ends |
+
+Limits. A configuration carries `maxConcurrentCalls` and `maxResponseBytes` for its server. The application refuses it with
+`400 config_rejected` and reason `limits_over_budget` when `maxConcurrentCalls * maxResponseBytes` is over half of the byte budget
+(`fitsBudget`). At run time an operation (call, read, prompt, catalog build) takes a place only with fewer than `maxConcurrentCalls` in flight
+for its server, fewer than the process maximum in flight, and its `maxResponseBytes` still inside the byte budget; otherwise the foreign server
+is not called, the answer is `upstream_unavailable` and the audit reason is `concurrency_limit` (`ConnectorLimits.AUDIT_REASON`).
+`Budget.defaults()` is 64 operations and 268435456 bytes, which the connector application reads from `MCP_CONNECTOR_MAX_IN_FLIGHT` and
+`MCP_CONNECTOR_MAX_IN_FLIGHT_BYTES`; the starter does not read those variables itself.
+
+The client check in connector mode: call `ConnectorPolicyData.decide(serverId, true, prv, method, azp, pty)` for `tools/call`,
+`resources/read` and `prompts/get` before any work. The reason `policy_forbid` is answered as C10 `access_denied` for a tool and as
+`-32602` in the bytes of a native server for a read and a prompt, with the audit reason `policy_forbid`.
 
 `CallerContext` has two new components at the end (`mcpRisk`, `mcpAction`, `null` outside the sidecar); the constructor with eight
 arguments stays.

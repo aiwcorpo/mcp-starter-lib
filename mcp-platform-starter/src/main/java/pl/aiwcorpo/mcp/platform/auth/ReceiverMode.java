@@ -17,7 +17,7 @@ public enum ReceiverMode {
     ADAPTER,
 
     /**
-     * One process in front of many foreign servers (CC-278): every request is under {@code /s/<serverId>/}, {@code aud} must equal that
+     * One process in front of many foreign servers: every request is under {@code /s/<serverId>/}, {@code aud} must equal that
      * {@code serverId}, the configuration, the manifest and the policy data are per server, and {@code prompts/get} carries the
      * {@code prompt} claim. The classification of a tool comes from the token as in {@link #ADAPTER}.
      */

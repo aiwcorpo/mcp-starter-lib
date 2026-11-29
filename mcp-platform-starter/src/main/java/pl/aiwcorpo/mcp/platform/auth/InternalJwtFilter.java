@@ -51,7 +51,7 @@ import pl.aiwcorpo.mcp.platform.policy.PolicyData;
  * Anything that the container might normalize to a different path is verified like every other request, so
  * {@code /actuator/health/..;/mcp} and similar spellings get 401 rather than reaching the MCP endpoint.
  *
- * <p>With a {@link ConnectorRegistry} the filter serves many servers (CC-278, {@code receiver-mode: connector}) and the rules above apply
+ * <p>With a {@link ConnectorRegistry} the filter serves many servers ({@code receiver-mode: connector}) and the rules above apply
  * per server, under {@code /s/<serverId>/}: a path that is not under a valid {@code serverId} is 404 without a body (so there is nothing
  * at the origin, {@code /.well-known/*} included); the manifest is open only at the exact path; the token's {@code aud} must equal the
  * {@code serverId}; the configuration path needs a token of purpose {@code connector-config} and no configuration held; every other

@@ -31,6 +31,11 @@ Receiver of `mcp-contracts` 9.0.0 (line K), step 1: the connector receiver mode.
 - `AuditLogger.authenticationDenied(serverId, ...)` writes the event for the server the request was addressed to.
 - Tests: 125 jwt vectors (20 new), the 13 `receiver` vectors of `connector-config` through the filter, the 34 `policy-data-gate` vectors (receiver mode `connector` and `adapter` through `decideWithoutPolicies`).
 
+Receiver of `mcp-contracts` 9.0.0 (line K), step 2: limits and the client check.
+
+- `ConnectorLimits` (`fitsBudget`, `admit`, `Budget`, `ServerLimits`) and `ConnectorAdmission` (live counters, `Permit`): the limits per server and the admission budget of a connector process. The 8 `connector-limits` vectors run in the tests.
+- The sidecar of an adapter keeps `allowedClients` and `allowedAgentClients` with the revision (`AdapterPolicyData`), answers `409 policy_data_stale` for a `tools/call` without current data, and refuses a client outside the list that fits the token as `access_denied` (audit reason `policy_forbid`) before the tool runs.
+
 ## 5.0.0 - 2026-11-25
 
 Receiver of `mcp-contracts` 8.0.0 (CC-258 ... CC-266). A **major** change (5.0.0): record constructors and enums of public types change, a server can now refuse to start, and contracts 8.0.0 is

@@ -172,7 +172,7 @@ public final class InternalJwtVerifier {
         }
         boolean classified = claims.has("mcp_risk") || claims.has("mcp_action");
         if (classified && settings.receiverMode() == ReceiverMode.NATIVE) {
-            // Only an adapter's sidecar and the connector take a classification from the token; the schema cannot tell the receiver (CC-226).
+            // Only an adapter's sidecar and the connector take a classification from the token; the schema cannot tell the receiver.
             throw reject(InternalJwtRejection.INVALID_CLAIMS);
         }
         if (!settings.issuer().equals(claims.get("iss").asString())) {
