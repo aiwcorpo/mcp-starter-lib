@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -82,6 +83,11 @@ class PolicyDataAgentClientsTest {
         return echo(GATEWAY.user().client(client).username("service-account-" + client).extraClaim("pty", "agent"));
     }
 
+    private HttpResponse<String> delegated(String client) throws Exception {
+        return echo(GATEWAY.user().client(client).extraClaim("pty", "delegated")
+                .extraClaim("act", Map.of("sub", "3b7e1f52-9c0a-4d6e-b8f4-71a2c5d90e13", "azp", client)));
+    }
+
     private static void assertAllowed(HttpResponse<String> response) {
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("\"result\"").doesNotContain("access_denied");
@@ -100,11 +106,22 @@ class PolicyDataAgentClientsTest {
     }
 
     @Test
+    @DisplayName("an agent acting for a person is judged by the agent list as well")
+    void aDelegatedCallUsesTheAgentList() throws Exception {
+        pushAsTheGateway(List.of("agent-reports"));
+
+        assertAllowed(delegated("agent-reports"));
+        assertThat(delegated("agent-other").body()).contains("access_denied");
+        assertThat(delegated("claude-code").body()).as("a client of the human list does not act for a person").contains("access_denied");
+    }
+
+    @Test
     @DisplayName("an empty list, no active agent, refuses every agent and keeps humans")
     void anEmptyListRefusesEveryAgent() throws Exception {
         pushAsTheGateway(List.of());
 
         assertThat(agent("agent-reports").body()).contains("access_denied");
+        assertThat(delegated("agent-reports").body()).contains("access_denied");
         assertAllowed(echo(GATEWAY.user()));
     }
 
