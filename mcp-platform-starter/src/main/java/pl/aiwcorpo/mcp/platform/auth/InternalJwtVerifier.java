@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode;
  *       {@code allowTestKeys}; a {@code dev-*} {@code kid} only in dev mode (the {@code devstack} profile and {@code allowTestKeys})</li>
  *   <li>ES256 signature</li>
  *   <li>claims valid against {@code internal-jwt.schema.json}</li>
- *   <li>{@code iss}, {@code aud == serverId}, with no exception</li>
+ *   <li>{@code iss}, {@code aud == serverId}, with no exception; in connector mode {@code aud} is the server of the path</li>
  *   <li>{@code exp} and {@code iat} within the clock skew, {@code exp - iat} at most the maximum lifetime</li>
  *   <li>{@code jti} not seen before (recorded until the end of the second {@code exp} + skew; one-time for every purpose)</li>
  *   <li>{@code use} equal to the purpose of the endpoint ({@code wrong_purpose}), before anything about the variant</li>
@@ -103,7 +103,20 @@ public final class InternalJwtVerifier {
     }
 
     public CallerContext verify(String token, RequestBinding binding) throws InternalJwtRejectedException {
-        return bind(check(token), binding);
+        return bind(check(token, expectedAudience(binding.pathServerId())), binding);
+    }
+
+    /**
+     * The {@code aud} a token must have: the server of this process, or at a receiver in connector mode the server of the path (a token
+     * minted for one server is useless under another's path). {@code null}, which no token equals, when the connector has no path server.
+     */
+    private String expectedAudience(String pathServerId) {
+        return settings.receiverMode() == ReceiverMode.CONNECTOR ? pathServerId : settings.audience();
+    }
+
+    /** The checks of {@link #check(String, String)} for a receiver of one server. */
+    CheckedToken check(String token) throws InternalJwtRejectedException {
+        return check(token, expectedAudience(null));
     }
 
     /** A token that passed every check that needs nothing of the request; its {@code jti} is not recorded yet. */
@@ -114,7 +127,7 @@ public final class InternalJwtVerifier {
      * The checks up to and including the lifetime, which need only the token. The filter runs them before it reads the body, so
      * an unusable token costs no body buffering or parsing.
      */
-    CheckedToken check(String token) throws InternalJwtRejectedException {
+    CheckedToken check(String token, String audience) throws InternalJwtRejectedException {
         if (token == null || token.isBlank()) {
             throw reject(InternalJwtRejection.MISSING_TOKEN);
         }
@@ -158,14 +171,14 @@ public final class InternalJwtVerifier {
             throw reject(InternalJwtRejection.INVALID_CLAIMS);
         }
         boolean classified = claims.has("mcp_risk") || claims.has("mcp_action");
-        if (classified && settings.receiverMode() != ReceiverMode.ADAPTER) {
-            // Only the sidecar of an adapter takes a classification from the token; the schema cannot tell the receiver (CC-226).
+        if (classified && settings.receiverMode() == ReceiverMode.NATIVE) {
+            // Only an adapter's sidecar and the connector take a classification from the token; the schema cannot tell the receiver.
             throw reject(InternalJwtRejection.INVALID_CLAIMS);
         }
         if (!settings.issuer().equals(claims.get("iss").asString())) {
             throw reject(InternalJwtRejection.WRONG_ISSUER);
         }
-        if (!settings.audience().equals(claims.get("aud").asString())) {
+        if (!claims.get("aud").asString().equals(audience)) {
             throw reject(InternalJwtRejection.WRONG_AUDIENCE);
         }
 
@@ -235,6 +248,25 @@ public final class InternalJwtVerifier {
         String resource = text(claims, "resource");
         boolean resolve = binding.kind() == RequestBinding.Kind.TOOL_SCOPED;
         boolean resourceRead = binding.kind() == RequestBinding.Kind.RESOURCE_READ;
+        boolean promptGet = binding.kind() == RequestBinding.Kind.PROMPT_GET;
+        boolean connector = settings.receiverMode() == ReceiverMode.CONNECTOR;
+        String prompt = text(claims, "prompt");
+        if (!service && prompt != null) {
+            // Only the connector serves prompts/get (and the broker resolves for it); at any other receiver the claim is not a token this
+            // receiver can have been given.
+            if (!connector && !resolve) {
+                throw reject(InternalJwtRejection.INVALID_CLAIMS);
+            }
+            if (connector && !promptGet) {
+                throw reject(InternalJwtRejection.PROMPT_NOT_ALLOWED);
+            }
+            if (connector && !prompt.equals(binding.promptName())) {
+                throw reject(InternalJwtRejection.PROMPT_MISMATCH);
+            }
+        }
+        if (!service && connector && promptGet && prompt == null) {
+            throw reject(InternalJwtRejection.PROMPT_MISSING);
+        }
         if (!service) {
             if (resource != null && !resourceRead && !resolve) {
                 throw reject(InternalJwtRejection.RESOURCE_NOT_ALLOWED);
@@ -242,7 +274,7 @@ public final class InternalJwtVerifier {
             if (resourceRead && resource == null) {
                 throw reject(InternalJwtRejection.RESOURCE_MISSING);
             }
-            if (resolve && tool == null && resource == null) {
+            if (resolve && tool == null && resource == null && prompt == null) {
                 throw reject(InternalJwtRejection.TOOL_MISSING);
             }
             if (binding.toolRequired() && tool == null) {

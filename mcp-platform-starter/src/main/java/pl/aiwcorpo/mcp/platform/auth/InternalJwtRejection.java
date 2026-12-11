@@ -41,6 +41,16 @@ public enum InternalJwtRejection {
     HEADER_NOT_ALLOWED("alg_not_allowed"),
     /** The token's {@code use} is not the purpose of the endpoint (CC-249): a call token at the manifest, a policy-data token at {@code tools/call}, ... */
     WRONG_PURPOSE("wrong_purpose"),
+    /** {@code prompts/get} at a receiver in connector mode with a token that has no {@code prompt} claim. */
+    PROMPT_MISSING("prompt_missing"),
+    /** A {@code prompt} claim at a request other than {@code prompts/get}. */
+    PROMPT_NOT_ALLOWED("prompt_not_allowed"),
+    /** The token was issued for another prompt than {@code params.name} of the {@code prompts/get}. */
+    PROMPT_MISMATCH("prompt_mismatch"),
+    /** The check of the intermediary's token is on and {@code Authorization} carries none. */
+    INTERMEDIARY_TOKEN_MISSING("intermediary_token_missing"),
+    /** The token of the intermediary is malformed, not signed by its issuer's keys, or has the wrong {@code iss}, {@code aud} or time. */
+    INTERMEDIARY_TOKEN_INVALID("intermediary_token_invalid"),
     /** The gateway's JWKS could not be fetched and no usable copy is cached. Answered with 503. */
     JWKS_UNAVAILABLE("jwks_unavailable", true),
     /** The jti store (Redis, or the bounded in-memory store when it is full) did not answer. Answered with 503. */

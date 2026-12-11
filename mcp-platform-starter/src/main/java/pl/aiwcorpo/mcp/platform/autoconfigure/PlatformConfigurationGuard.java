@@ -71,7 +71,7 @@ public class PlatformConfigurationGuard implements InitializingBean {
     static final Pattern SYSTEM_ID = contractPattern("SystemId");
 
     /** {@code common.schema.json#/$defs/ServerId}: {@code mcp-<system>}. */
-    private static final Pattern SERVER_ID = contractPattern("ServerId");
+    public static final Pattern SERVER_ID = contractPattern("ServerId");
 
     private final McpPlatformProperties properties;
     private final Environment environment;
@@ -98,7 +98,9 @@ public class PlatformConfigurationGuard implements InitializingBean {
         McpPlatformProperties.InternalJwt jwt = properties.getInternalJwt();
 
         String serverId = properties.getServerId();
-        if (serverId == null || !SERVER_ID.matcher(serverId).matches()) {
+        // A connector has no server id of its own: the audience of a token is the server of the path.
+        boolean connector = jwt.getReceiverMode() == pl.aiwcorpo.mcp.platform.auth.ReceiverMode.CONNECTOR;
+        if (!connector && (serverId == null || !SERVER_ID.matcher(serverId).matches())) {
             problems.add("aiwcorpo.mcp.platform.server-id must be set to mcp-<system>, with a system of lower case letters and digits "
                     + "(" + SERVER_ID.pattern() + "): it is the aud of the internal JWT");
         }
@@ -160,6 +162,7 @@ public class PlatformConfigurationGuard implements InitializingBean {
         } else if (!dev && !absoluteUrl(jwt.getJwksUri(), Set.of("https"))) {
             problems.add("aiwcorpo.mcp.platform.internal-jwt.jwks-uri must be an absolute https URL outside the 'dev' profile");
         }
+        problems.addAll(intermediaryProblems(jwt, dev));
         for (String path : jwt.getUnauthenticatedPaths()) {
             if (!ALLOWED_UNAUTHENTICATED_PATHS.contains(path)) {
                 problems.add("aiwcorpo.mcp.platform.internal-jwt.unauthenticated-paths may contain only "
@@ -390,5 +393,40 @@ public class PlatformConfigurationGuard implements InitializingBean {
         } catch (IOException ex) {
             throw new IllegalStateException("cannot read " + resource, ex);
         }
+    }
+
+    private static List<String> intermediaryProblems(McpPlatformProperties.InternalJwt jwt, boolean dev) {
+        List<String> problems = new ArrayList<>();
+        String prefix = "aiwcorpo.mcp.platform.internal-jwt.";
+        if (!pl.aiwcorpo.mcp.platform.auth.HeaderNames.allowedForJwt(jwt.getHeader())) {
+            problems.add(prefix + "header must be Authorization or an X- name that is not reserved (not Host, Cookie, Cache-Control, "
+                    + "X-MCP-*, X-Forwarded-*, X-Original-* and the rest of the HeaderName list of mcp-contracts), not '" + jwt.getHeader() + "'");
+        }
+        McpPlatformProperties.Intermediary intermediary = jwt.getIntermediary();
+        boolean partial = !isBlank(intermediary.getJwksUri()) || !isBlank(intermediary.getAudience());
+        if (!intermediary.isEnabled()) {
+            if (partial) {
+                problems.add(prefix + "intermediary.jwks-uri or audience is set without intermediary.issuer, which turns the check on");
+            }
+            return problems;
+        }
+        if (pl.aiwcorpo.mcp.platform.auth.HeaderNames.isAuthorization(jwt.getHeader())) {
+            problems.add(prefix + "intermediary.issuer needs " + prefix + "header set to an X- name: the internal JWT and the token of "
+                    + "the intermediary cannot both be in Authorization");
+        }
+        if (isBlank(intermediary.getJwksUri()) || isBlank(intermediary.getAudience())) {
+            problems.add(prefix + "intermediary.jwks-uri and intermediary.audience are required with intermediary.issuer");
+        } else if (!dev && !absoluteUrl(intermediary.getJwksUri(), Set.of("https"))) {
+            problems.add(prefix + "intermediary.jwks-uri must be an absolute https URL outside the 'dev' profile");
+        }
+        if (!isBlank(intermediary.getIssuer()) && !absoluteUrl(intermediary.getIssuer(), Set.of("http", "https"))) {
+            LOG.warn("event=intermediary_issuer_form detail=\"intermediary.issuer is compared byte for byte with iss and is usually an absolute URL; "
+                    + "check it, a trailing slash or a different scheme refuses every request\"");
+        }
+        if (intermediary.getAlgorithms().isEmpty()
+                || !Set.of("RS256", "PS256", "ES256").containsAll(intermediary.getAlgorithms())) {
+            problems.add(prefix + "intermediary.algorithms may contain only RS256, PS256 and ES256, and at least one");
+        }
+        return problems;
     }
 }

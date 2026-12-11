@@ -57,6 +57,18 @@ class PlatformConfigurationGuardTest {
     }
 
     @Test
+    void aConnectorStartsWithoutAServerIdButAnotherModeStillNeedsOne() {
+        McpPlatformProperties connector = valid();
+        connector.setServerId(null);
+        connector.getInternalJwt().setReceiverMode(pl.aiwcorpo.mcp.platform.auth.ReceiverMode.CONNECTOR);
+        McpPlatformProperties withoutServerId = valid();
+        withoutServerId.setServerId(null);
+
+        assertThatCode(() -> check(connector, production())).doesNotThrowAnyException();
+        assertThatThrownBy(() -> check(withoutServerId, production())).hasMessageContaining("server-id must be set to mcp-<system>");
+    }
+
+    @Test
     void theRemovedPolicyBundleSettingsStopTheStartWithThePointerToTheNewOnes() {
         MockEnvironment env = production().withProperty("aiwcorpo.mcp.platform.policy.main.url", "https://policies.internal/latest.json");
 
@@ -157,6 +169,61 @@ class PlatformConfigurationGuardTest {
 
         assertThatThrownBy(() -> check(valid(), env)).hasMessageContaining("credential-type was removed in 3.0.0-beta-7")
                 .hasMessageContaining("accepted-credential-types");
+    }
+
+    @Test
+    void theHeaderOfTheInternalJwtFollowsTheReservedListOfTheContracts() {
+        for (String name : new String[] {"Authorization", "authorization", "X-Gateway-Token"}) {
+            McpPlatformProperties props = valid();
+            props.getInternalJwt().setHeader(name);
+            assertThatCode(() -> check(props, production())).as(name).doesNotThrowAnyException();
+        }
+        for (String name : new String[] {"Cookie", "X-MCP-Credential", "X-Forwarded-For", "Gateway-Token", "X-Gateway_Token", ""}) {
+            McpPlatformProperties props = valid();
+            props.getInternalJwt().setHeader(name);
+            assertThatThrownBy(() -> check(props, production())).as(name).hasMessageContaining("internal-jwt.header must be");
+        }
+    }
+
+    @Test
+    void theIntermediaryCheckNeedsAllItsSettingsAnHeaderOfItsOwnAndHttps() {
+        McpPlatformProperties complete = valid();
+        complete.getInternalJwt().setHeader("X-Gateway-Token");
+        complete.getInternalJwt().getIntermediary().setIssuer("https://intermediary.corp.local");
+        complete.getInternalJwt().getIntermediary().setJwksUri("https://intermediary.corp.local/jwks.json");
+        complete.getInternalJwt().getIntermediary().setAudience("mcp-jira");
+        assertThatCode(() -> check(complete, production())).doesNotThrowAnyException();
+
+        McpPlatformProperties sameHeader = valid();
+        sameHeader.getInternalJwt().getIntermediary().setIssuer("https://intermediary.corp.local");
+        sameHeader.getInternalJwt().getIntermediary().setJwksUri("https://intermediary.corp.local/jwks.json");
+        sameHeader.getInternalJwt().getIntermediary().setAudience("mcp-jira");
+        assertThatThrownBy(() -> check(sameHeader, production())).hasMessageContaining("cannot both be in Authorization");
+
+        McpPlatformProperties noAudience = valid();
+        noAudience.getInternalJwt().setHeader("X-Gateway-Token");
+        noAudience.getInternalJwt().getIntermediary().setIssuer("https://intermediary.corp.local");
+        noAudience.getInternalJwt().getIntermediary().setJwksUri("https://intermediary.corp.local/jwks.json");
+        assertThatThrownBy(() -> check(noAudience, production())).hasMessageContaining("jwks-uri and intermediary.audience are required");
+
+        McpPlatformProperties http = valid();
+        http.getInternalJwt().setHeader("X-Gateway-Token");
+        http.getInternalJwt().getIntermediary().setIssuer("https://intermediary.corp.local");
+        http.getInternalJwt().getIntermediary().setJwksUri("http://intermediary.corp.local/jwks.json");
+        http.getInternalJwt().getIntermediary().setAudience("mcp-jira");
+        assertThatThrownBy(() -> check(http, production())).hasMessageContaining("intermediary.jwks-uri must be an absolute https URL");
+
+        McpPlatformProperties withoutIssuer = valid();
+        withoutIssuer.getInternalJwt().getIntermediary().setAudience("mcp-jira");
+        assertThatThrownBy(() -> check(withoutIssuer, production())).hasMessageContaining("without intermediary.issuer");
+
+        McpPlatformProperties algorithm = valid();
+        algorithm.getInternalJwt().setHeader("X-Gateway-Token");
+        algorithm.getInternalJwt().getIntermediary().setIssuer("https://intermediary.corp.local");
+        algorithm.getInternalJwt().getIntermediary().setJwksUri("https://intermediary.corp.local/jwks.json");
+        algorithm.getInternalJwt().getIntermediary().setAudience("mcp-jira");
+        algorithm.getInternalJwt().getIntermediary().setAlgorithms(java.util.List.of("HS256"));
+        assertThatThrownBy(() -> check(algorithm, production())).hasMessageContaining("RS256, PS256 and ES256");
     }
 
     private static MockEnvironment devstack(boolean property) {

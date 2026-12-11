@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
@@ -13,6 +14,7 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.metadata.ToolMetadata;
+import pl.aiwcorpo.mcp.manifest.PolicyDataGate;
 import pl.aiwcorpo.mcp.platform.auth.CallerContext;
 import pl.aiwcorpo.mcp.platform.autoconfigure.McpPlatformProperties;
 import pl.aiwcorpo.mcp.platform.error.McpErrorMapper;
@@ -21,6 +23,7 @@ import pl.aiwcorpo.mcp.platform.error.ToolErrorCode;
 import pl.aiwcorpo.mcp.platform.guard.RiskLevel;
 import pl.aiwcorpo.mcp.platform.input.ToolInputPolicy;
 import pl.aiwcorpo.mcp.platform.input.ToolInputValidator;
+import pl.aiwcorpo.mcp.platform.policy.AdapterPolicyData;
 import pl.aiwcorpo.mcp.platform.guard.ToolRiskRegistry;
 import pl.aiwcorpo.mcp.platform.resource.ResourceBinding;
 import pl.aiwcorpo.mcp.platform.resource.ResourceContext;
@@ -82,6 +85,7 @@ public final class AuditingToolCallback implements ToolCallback {
     private final long maxResultBytes;
     private final ResourcePolicy resourcePolicy;
     private final List<ResourceBinding> resourceRefs;
+    private final AdapterPolicyData adapterGate;
 
     /**
      * Not public: a wrapper built by a server would carry its own interceptors and input policy and then be taken
@@ -106,6 +110,17 @@ public final class AuditingToolCallback implements ToolCallback {
     AuditingToolCallback(ToolCallback delegate, AuditLogger auditLogger, McpErrorMapper errorMapper,
                          ToolRiskRegistry registry, List<ToolCallInterceptor> interceptors,
                          ToolInputPolicy inputPolicy, long maxResultBytes, ResourcePolicy resourcePolicy) {
+        this(delegate, auditLogger, errorMapper, registry, interceptors, inputPolicy, maxResultBytes, resourcePolicy, null);
+    }
+
+    /**
+     * @param adapterGate the client check of the sidecar of an adapter, which has no {@code resourcePolicy}; {@code null} elsewhere
+     */
+    AuditingToolCallback(ToolCallback delegate, AuditLogger auditLogger, McpErrorMapper errorMapper,
+                         ToolRiskRegistry registry, List<ToolCallInterceptor> interceptors,
+                         ToolInputPolicy inputPolicy, long maxResultBytes, ResourcePolicy resourcePolicy,
+                         AdapterPolicyData adapterGate) {
+        this.adapterGate = adapterGate;
         this.maxResultBytes = maxResultBytes;
         this.resourcePolicy = resourcePolicy;
         this.delegate = delegate;
@@ -161,6 +176,9 @@ public final class AuditingToolCallback implements ToolCallback {
             if (resourcePolicy != null) {
                 resourcePolicy.authorizeCall();
             }
+            if (adapterGate != null) {
+                refuseClientOutsideTheLists(caller, name);
+            }
             String result = chain(0, new ToolCallInterceptor.Invocation(name, risk, toolInput, caller),
                     authorizedOnly(resources, tool)).proceed(toolInput);
             checkSize(name, result);
@@ -182,6 +200,25 @@ public final class AuditingToolCallback implements ToolCallback {
             }
             throw new SanitizedToolException(error);
         }
+    }
+
+    /** The sidecar of an adapter checks {@code azp} in code: a client outside the list that fits the token never reaches the foreign server. */
+    private void refuseClientOutsideTheLists(CallerContext caller, String tool) {
+        OptionalLong required = caller.policyRevision() > 0 ? OptionalLong.of(caller.policyRevision()) : OptionalLong.empty();
+        PolicyDataGate.ClientDecision gate = adapterGate.decide(required, "tools/call", caller.client(),
+                Optional.ofNullable(caller.principalType()));
+        if (gate.allowed()) {
+            return;
+        }
+        if (!"policy_forbid".equals(gate.reason())) {
+            // Stale data is answered at the door; data that went stale after it (a push that raced the call) is refused as unauthenticated.
+            throw new SanitizedToolException(new McpErrorMapper.SafeError(ToolErrorCode.UNAUTHENTICATED.code(),
+                    "The call was not authorized for this tool by the platform gateway."));
+        }
+        auditLogger.policyDenied(caller, tool, risk, null, null, null, "policy_forbid", adapterGate.revision().orElse(0L),
+                ToolErrorCode.ACCESS_DENIED.code());
+        throw new SanitizedToolException(new McpErrorMapper.SafeError(ToolErrorCode.ACCESS_DENIED.code(),
+                "You are not allowed to use this tool."));
     }
 
     /**

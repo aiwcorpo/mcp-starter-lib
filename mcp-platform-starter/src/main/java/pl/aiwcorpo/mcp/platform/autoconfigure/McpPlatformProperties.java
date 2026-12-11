@@ -144,6 +144,28 @@ public class McpPlatformProperties {
         private List<String> unauthenticatedPaths = new ArrayList<>(
                 List.of("/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness"));
 
+        /**
+         * Name of the header that carries the internal JWT: {@code Authorization} (default, {@code Bearer <JWT>}) or an {@code X-} name that is
+         * not reserved (the bare compact JWS). With another name the JWT is read only from it and never from {@code Authorization}.
+         * Must match the {@code jwtHeader} the gateway has for this server.
+         */
+        private String header = "Authorization";
+
+        /** Check of the token an intermediary in front of the server sends in {@code Authorization: Bearer}; off while {@code issuer} is unset. */
+        private final Intermediary intermediary = new Intermediary();
+
+        public String getHeader() {
+            return header;
+        }
+
+        public void setHeader(String header) {
+            this.header = header;
+        }
+
+        public Intermediary getIntermediary() {
+            return intermediary;
+        }
+
         public String getIssuer() {
             return issuer;
         }
@@ -254,6 +276,105 @@ public class McpPlatformProperties {
 
         public void setUnauthenticatedPaths(List<String> unauthenticatedPaths) {
             this.unauthenticatedPaths = unauthenticatedPaths;
+        }
+    }
+
+    /** {@code aiwcorpo.mcp.platform.internal-jwt.intermediary.*}: verification of the intermediary's token; all three of the first values or none. */
+    public static class Intermediary {
+
+        /** Expected {@code iss} of the intermediary's token. Setting it turns the check on. */
+        private String issuer;
+
+        /** The issuer's JWKS, absolute https. */
+        private String jwksUri;
+
+        /** Value that {@code aud} of the token must contain. */
+        private String audience;
+
+        /** Accepted signature algorithms, a subset of {@code RS256}, {@code PS256}, {@code ES256}. */
+        private List<String> algorithms = new ArrayList<>(List.of("RS256", "PS256", "ES256"));
+
+        private Duration jwksCacheTtl = Duration.ofMinutes(10);
+        /** How long the last JWKS is used while the issuer cannot be reached; raised to {@code jwks-cache-ttl} when shorter. */
+        private Duration jwksMaxStale = Duration.ofHours(1);
+        private Duration jwksRefreshMinInterval = Duration.ofSeconds(30);
+        private Duration jwksConnectTimeout = Duration.ofSeconds(2);
+        private Duration jwksReadTimeout = Duration.ofSeconds(5);
+
+        public boolean isEnabled() {
+            return issuer != null && !issuer.isBlank();
+        }
+
+        public String getIssuer() {
+            return issuer;
+        }
+
+        public void setIssuer(String issuer) {
+            this.issuer = issuer;
+        }
+
+        public String getJwksUri() {
+            return jwksUri;
+        }
+
+        public void setJwksUri(String jwksUri) {
+            this.jwksUri = jwksUri;
+        }
+
+        public String getAudience() {
+            return audience;
+        }
+
+        public void setAudience(String audience) {
+            this.audience = audience;
+        }
+
+        public List<String> getAlgorithms() {
+            return algorithms;
+        }
+
+        public void setAlgorithms(List<String> algorithms) {
+            this.algorithms = algorithms;
+        }
+
+        public Duration getJwksCacheTtl() {
+            return jwksCacheTtl;
+        }
+
+        public void setJwksCacheTtl(Duration jwksCacheTtl) {
+            this.jwksCacheTtl = jwksCacheTtl;
+        }
+
+        public Duration getJwksMaxStale() {
+            return jwksMaxStale;
+        }
+
+        public void setJwksMaxStale(Duration jwksMaxStale) {
+            this.jwksMaxStale = jwksMaxStale;
+        }
+
+        public Duration getJwksRefreshMinInterval() {
+            return jwksRefreshMinInterval;
+        }
+
+        public void setJwksRefreshMinInterval(Duration jwksRefreshMinInterval) {
+            this.jwksRefreshMinInterval = jwksRefreshMinInterval;
+        }
+
+        public Duration getJwksConnectTimeout() {
+            return jwksConnectTimeout;
+        }
+
+        public void setJwksConnectTimeout(Duration jwksConnectTimeout) {
+            this.jwksConnectTimeout = jwksConnectTimeout;
+        }
+
+        public Duration getJwksReadTimeout() {
+            return jwksReadTimeout;
+        }
+
+        public void setJwksReadTimeout(Duration jwksReadTimeout) {
+            this.jwksReadTimeout = jwksReadTimeout;
         }
     }
 

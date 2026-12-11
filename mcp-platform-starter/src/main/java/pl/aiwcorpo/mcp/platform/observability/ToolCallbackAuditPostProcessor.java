@@ -6,6 +6,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanPostProcessor;
+import pl.aiwcorpo.mcp.platform.policy.AdapterPolicyData;
 import pl.aiwcorpo.mcp.platform.autoconfigure.McpPlatformProperties;
 import pl.aiwcorpo.mcp.platform.error.McpErrorMapper;
 import pl.aiwcorpo.mcp.platform.guard.ToolRiskRegistry;
@@ -33,6 +34,7 @@ public final class ToolCallbackAuditPostProcessor implements BeanPostProcessor {
     private final ToolInputPolicy inputPolicy;
     private final long maxResultBytes;
     private final ObjectProvider<ResourcePolicy> resourcePolicy;
+    private final ObjectProvider<AdapterPolicyData> adapterGate;
 
     ToolCallbackAuditPostProcessor(ObjectProvider<AuditLogger> auditLogger,
                                    ObjectProvider<McpErrorMapper> errorMapper,
@@ -53,6 +55,16 @@ public final class ToolCallbackAuditPostProcessor implements BeanPostProcessor {
                                    ObjectProvider<ToolCallInterceptor> interceptors,
                                    ToolInputPolicy inputPolicy, long maxResultBytes,
                                    ObjectProvider<ResourcePolicy> resourcePolicy) {
+        this(auditLogger, errorMapper, registry, interceptors, inputPolicy, maxResultBytes, resourcePolicy, null);
+    }
+
+    ToolCallbackAuditPostProcessor(ObjectProvider<AuditLogger> auditLogger,
+                                   ObjectProvider<McpErrorMapper> errorMapper,
+                                   ObjectProvider<ToolRiskRegistry> registry,
+                                   ObjectProvider<ToolCallInterceptor> interceptors,
+                                   ToolInputPolicy inputPolicy, long maxResultBytes,
+                                   ObjectProvider<ResourcePolicy> resourcePolicy, ObjectProvider<AdapterPolicyData> adapterGate) {
+        this.adapterGate = adapterGate;
         this.maxResultBytes = maxResultBytes;
         this.resourcePolicy = resourcePolicy;
         this.inputPolicy = inputPolicy == null ? ToolInputPolicy.STRICT : inputPolicy;
@@ -84,7 +96,8 @@ public final class ToolCallbackAuditPostProcessor implements BeanPostProcessor {
         List<ToolCallInterceptor> chain = interceptors.orderedStream().toList();
         return new AuditingToolCallback(callback, auditLogger.getObject(), errorMapper.getObject(),
                 registry.getObject(), chain, inputPolicy, maxResultBytes,
-                resourcePolicy == null ? null : resourcePolicy.getIfAvailable());
+                resourcePolicy == null ? null : resourcePolicy.getIfAvailable(),
+                adapterGate == null ? null : adapterGate.getIfAvailable());
     }
 
     /** Marker + decorator; the marker keeps a second post-processing pass from double-wrapping. */

@@ -14,5 +14,12 @@ public enum ReceiverMode {
      * {@code tools/call} without {@code mcp_risk} and {@code mcp_action} is refused ({@code classification_missing}), a pair
      * that does not fit the schema is {@code invalid_claims}, a risk other than {@code READ_ONLY} is logged and counted.
      */
-    ADAPTER
+    ADAPTER,
+
+    /**
+     * One process in front of many foreign servers: every request is under {@code /s/<serverId>/}, {@code aud} must equal that
+     * {@code serverId}, the configuration, the manifest and the policy data are per server, and {@code prompts/get} carries the
+     * {@code prompt} claim. The classification of a tool comes from the token as in {@link #ADAPTER}.
+     */
+    CONNECTOR
 }

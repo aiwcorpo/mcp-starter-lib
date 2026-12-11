@@ -4,6 +4,50 @@ Format: wersje SemVer; kolejność od najnowszej. Przed 3.0.0 wersje `alpha` i `
 `v3.0.0-beta-N`) nie gwarantują zgodności między sobą.
 Linia `mcp-platform` (3.x, 4.x) nie ma związku z wersją `mcp-contracts` (BOM zarządza obiema).
 
+## 5.1.0 (Unreleased)
+
+Receiver of `mcp-contracts` 9.0.0. One release, additive: with no new setting a server on the starter behaves as on 5.0.0. It contains the intermediary header and token,
+the connector receiver mode (many foreign servers in one process), the limits and admission budget of a connector process, the client check of an adapter, and tests of the
+agent client check. The starter takes no part in the confirmation levels of 9.0.0 (they are gateway settings), and the 9.0.0 contracts have no hub.
+
+Intermediary header and token.
+
+- `internal-jwt.header` (default `Authorization`): the header the internal JWT is read from. With an `X-` name the JWT is read only from it (one occurrence, a bare compact JWS) and
+  never from `Authorization`; the checks of the token are unchanged. The name follows the reserved list of the contracts (`HeaderNames`); a name outside the rule stops the start.
+- `internal-jwt.intermediary.*` (`issuer`, `jwks-uri`, `audience`, `algorithms`, JWKS cache and timeouts): optional verification of the token an intermediary sends in
+  `Authorization: Bearer`, after the internal JWT. New rejection reasons `intermediary_token_missing` and `intermediary_token_invalid` (`InternalJwtRejection`, audit event `authentication`). The check needs an `X-` header above.
+- `Cache-Control: no-store` on every answer of the filter to an authenticated path. The manifest stays open, ignores an `Authorization` that arrives and keeps `Cache-Control: no-store`.
+- `intermediary.jwks-max-stale` (default 1h): bounds the use of the last intermediary JWKS while the issuer is unreachable; past it the answer is `503`. The JWKS is fetched outside any lock, one fetch at a time, and keys with `use` other than `sig` or a different `alg` are skipped.
+- With `internal-jwt.header` other than `Authorization`, or with the intermediary check on, the 401 body on the MCP endpoint carries `reason`, so that the gateway can tell a refusal of the internal JWT from one of the intermediary's token. The default mode keeps the 5.0.0 body.
+- `ManifestGenerator.CONTRACTS_VERSION` is read from the mcp-contracts jar on the classpath (release part of its version), 9.0.0 for this line.
+- Contracts 9.0.0 (BOM, starter, test module): the `header-name` vectors run in the tests.
+
+Connector receiver mode. `receiver-mode` stays `native` by default and a server on the starter is unchanged.
+
+- `internal-jwt.receiver-mode: connector`: one process serves many foreign servers under `/s/<serverId>/` (`mcp`, `.well-known/mcp-manifest`, `.well-known/mcp-policy-data`,
+  `.well-known/mcp-connector-config`), with the order of answers of the contracts (`404` for a segment that is not a `ServerId` and for everything at the origin, open manifest only at the exact path,
+  `401`, the configuration path, `409 config_missing`, `503 connection_not_approved`, `409 policy_data_stale`). See the README section on the receiver mode.
+- `ConnectorRegistry` (interface the application implements: configuration held, approval of the connection, manifest, accept and remove a configuration) and `ConnectorPolicyData` (policy
+  data per `serverId`, the gate of `PolicyDataGate.decideWithoutPolicies`). `InternalJwtFilter` takes both in a new constructor.
+- `aud` is checked against the `serverId` of the path (`RequestBinding.pathServerId`); purpose `connector-config` and the `prompt` claim (`prompt_missing`, `prompt_not_allowed`, `prompt_mismatch`
+  in `InternalJwtRejection`); `ReceiverMode.CONNECTOR`. `RequestBinding` gets `promptName` and `pathServerId` (the five-argument constructor stays).
+- In this mode no `server-id` is required, and the single-server manifest and policy beans are not created.
+- `AuditLogger.authenticationDenied(serverId, ...)` writes the event for the server the request was addressed to.
+- Tests: 125 jwt vectors (20 new), the 13 `receiver` vectors of `connector-config` through the filter, the 34 `policy-data-gate` vectors (receiver mode `connector` and `adapter` through `decideWithoutPolicies`).
+
+Limits, admission budget and the client check.
+
+- `ConnectorLimits` (`fitsBudget`, `admit`, `Budget`, `ServerLimits`) and `ConnectorAdmission` (live counters, `Permit`): the limits per server and the admission budget of a connector process. The 8 `connector-limits` vectors run in the tests.
+- The sidecar of an adapter keeps `allowedClients` and `allowedAgentClients` with the revision (`AdapterPolicyData`), answers `409 policy_data_stale` for a `tools/call` without current data, and refuses a client outside the list that fits the token as `access_denied` (audit reason `policy_forbid`) before the tool runs.
+
+Agent clients. The starter already judged a call with `pty` (`agent` or `delegated`) by `allowedAgentClients` and a call without it by `allowedClients` (5.0.0); the gateway of
+this wave sends the field and puts `pty` in the internal JWT, and nothing changed in the starter for it. New tests only:
+
+- `PolicyDataAgentClientsTest` (test module) pushes the policy data in the shape the gateway sends (the field, an empty array, the field left out for a manifest below 8.0.0) over
+  `POST /.well-known/mcp-policy-data` and judges each over `tools/call`: a listed agent passes, an unlisted agent and a human from the agent list are refused, humans keep passing.
+- The same test pushes the gateway's document and checks a delegated call (agent in `azp` and `act`): a listed agent acting for a person passes, an unlisted one, a client of the
+  human list and an empty list are refused.
+
 ## 5.0.0 - 2026-11-25
 
 Receiver of `mcp-contracts` 8.0.0 (CC-258 ... CC-266). A **major** change (5.0.0): record constructors and enums of public types change, a server can now refuse to start, and contracts 8.0.0 is

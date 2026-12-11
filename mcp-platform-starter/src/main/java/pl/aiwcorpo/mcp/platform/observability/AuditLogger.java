@@ -149,8 +149,13 @@ public class AuditLogger {
      *                  (503, the token could not be judged)
      */
     public void authenticationDenied(String reason, String errorCode, long latencyMs) {
-        Map<String, Object> event = base("authentication", null);
-        event.put("server", componentId);
+        authenticationDenied(componentId, reason, errorCode, latencyMs);
+    }
+
+    /** As above for a receiver of many servers: {@code server} and {@code componentId} are the server the request was addressed to. */
+    public void authenticationDenied(String serverId, String reason, String errorCode, long latencyMs) {
+        Map<String, Object> event = base("authentication", null, serverId);
+        event.put("server", serverId);
         event.put("decision", "deny");
         event.put("reason", reason);
         event.put("outcome", "denied");
@@ -161,11 +166,15 @@ public class AuditLogger {
 
     /** The fields every event has, plus the caller's identity when there is one. */
     protected Map<String, Object> base(String eventType, CallerContext caller) {
+        return base(eventType, caller, componentId);
+    }
+
+    private Map<String, Object> base(String eventType, CallerContext caller, String serverId) {
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("ts", Instant.now(clock).truncatedTo(ChronoUnit.MILLIS).toString());
         event.put("requestId", requestId(caller));
         event.put("component", "server");
-        event.put("componentId", componentId);
+        event.put("componentId", serverId);
         event.put("event", eventType);
         if (caller != null) {
             event.put("sub", caller.subject());

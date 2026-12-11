@@ -13,6 +13,7 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.util.unit.DataSize;
 import org.springframework.core.env.Environment;
+import pl.aiwcorpo.mcp.platform.policy.AdapterPolicyData;
 import pl.aiwcorpo.mcp.platform.autoconfigure.PlatformConfigurationGuard;
 import pl.aiwcorpo.mcp.platform.autoconfigure.McpPlatformProperties;
 import pl.aiwcorpo.mcp.platform.error.McpErrorMapper;
@@ -73,14 +74,15 @@ public class PlatformObservabilityAutoConfiguration {
     static ToolCallbackAuditPostProcessor toolCallbackAuditPostProcessor(
             ObjectProvider<AuditLogger> auditLogger, ObjectProvider<McpErrorMapper> errorMapper,
             ObjectProvider<ToolRiskRegistry> registry, ObjectProvider<ToolCallInterceptor> interceptors,
-            ObjectProvider<ResourcePolicy> resourcePolicy, Environment environment) {
+            ObjectProvider<ResourcePolicy> resourcePolicy, ObjectProvider<AdapterPolicyData> adapterGate,
+            Environment environment) {
         DataSize maxResult = Binder.get(environment).bind("aiwcorpo.mcp.platform.tools.max-result-size", DataSize.class)
                 .orElse(McpPlatformProperties.DEFAULT_MAX_RESULT_SIZE);
         if (maxResult.toBytes() <= 0) {
             throw new IllegalStateException("aiwcorpo.mcp.platform.tools.max-result-size must be positive");
         }
         return new ToolCallbackAuditPostProcessor(auditLogger, errorMapper, registry, interceptors,
-                policyFor(environment), maxResult.toBytes(), resourcePolicy);
+                policyFor(environment), maxResult.toBytes(), resourcePolicy, adapterGate);
     }
 
     /** Only the one-and-only {@code dev} profile may run a tool without a closed inputSchema. */

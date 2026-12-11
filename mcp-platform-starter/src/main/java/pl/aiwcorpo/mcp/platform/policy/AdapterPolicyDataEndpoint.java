@@ -1,6 +1,5 @@
 package pl.aiwcorpo.mcp.platform.policy;
 
-import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -12,31 +11,35 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * {@code POST /.well-known/mcp-policy-data} of the sidecar of an adapter. The gateway pushes to every server alike, but an adapter has
- * no policies of the platform to evaluate (the gateway decides for it and sends the classification in the token), so the data is checked for
- * its shape and only the highest revision is remembered. The answer is the one of C14, with {@code gate: ok} because there is no gate here to refuse.
+ * no policies of the platform to evaluate (the gateway decides for it and sends the classification in the token), so what is kept is
+ * the highest revision and the two client lists ({@link AdapterPolicyData}), which the sidecar's gate reads. The answer is the one of C14, with {@code gate: ok} because there is no gate here to refuse.
  */
 @RestController
 public final class AdapterPolicyDataEndpoint {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
-    private final AtomicLong revision = new AtomicLong();
+    private final AdapterPolicyData held;
+
+    AdapterPolicyDataEndpoint(AdapterPolicyData held) {
+        this.held = held;
+    }
 
     @PostMapping(path = "/.well-known/mcp-policy-data", produces = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<String> push(@RequestBody byte[] body) {
-        long offered;
+        PolicyData offered;
         try {
-            offered = PolicyData.parse(body).revision();
+            offered = PolicyData.parse(body);
         } catch (IllegalArgumentException ex) {
             return badRequest(ex.getMessage());
         }
-        if (!PolicyDataEndpoint.revisionMatchesToken(offered)) {
+        if (!PolicyDataEndpoint.revisionMatchesToken(offered.revision())) {
             return badRequest("the revision of the body differs from prv of the token");
         }
-        long before = revision.getAndAccumulate(offered, Math::max);
+        AdapterPolicyData.Pushed pushed = held.accept(offered);
         ObjectNode answer = JSON.createObjectNode();
-        answer.put("revision", Math.max(before, offered));
-        answer.put("accepted", offered > before);
+        answer.put("revision", pushed.revision());
+        answer.put("accepted", pushed.accepted());
         answer.put("gate", "ok");
         return ResponseEntity.ok(answer.toString());
     }

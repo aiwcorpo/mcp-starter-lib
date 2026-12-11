@@ -326,6 +326,124 @@ class InternalJwtFilterTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    private InternalJwtFilter behindAnIntermediary() throws Exception {
+        JsonNode settings = JSON.readTree(read("jwt/valid-intermediary-token.json")).get("verifier");
+        InternalJwtVerifier verifier = InternalJwtVectorsTest.verifierFor(settings);
+        return new InternalJwtFilter(verifier, List.of("/actuator/health"), 1024 * 1024, null,
+                new MissingTokenEventLimiter(MissingTokenEventLimiter.DEFAULT_PER_SECOND, System::nanoTime,
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
+                "X-Gateway-Token", InternalJwtVectorsTest.intermediaryFor(settings));
+    }
+
+    @Test
+    void theManifestBehindAnIntermediaryIsOpenAndIgnoresTheTokenThatArrivesInAuthorization() throws Exception {
+        for (String authorization : new String[] {null, "Bearer not-a-jwt", "Basic dXNlcjpwYXNz"}) {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/.well-known/mcp-manifest");
+            request.setServletPath("/.well-known/mcp-manifest");
+            if (authorization != null) {
+                request.addHeader("Authorization", authorization);
+            }
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse response = new MockHttpServletResponse();
+
+            behindAnIntermediary().doFilter(request, response, chain);
+
+            assertThat(chain.getRequest()).as(String.valueOf(authorization)).isNotNull();
+            assertThat(response.getStatus()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void withACustomHeaderAnInternalJwtInAuthorizationIsNeverTaken() throws Exception {
+        MockHttpServletRequest request = toolCall(GET_ISSUE);
+        MockFilterChain chain = new MockFilterChain();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        behindAnIntermediary().doFilter(request, response, chain);
+
+        assertThat(chain.getRequest()).isNull();
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(response.getContentAsString()).as("refused for want of a token in the custom header, before the intermediary check")
+                .contains("\"reason\":\"missing_token\"");
+    }
+
+    private MockHttpServletRequest intermediaryCall(JsonNode vector, String intermediaryAuthorization) {
+        MockHttpServletRequest request = toolCall(GET_ISSUE);
+        request.removeHeader("Authorization");
+        request.removeHeader("X-Request-Id");
+        request.addHeader("X-Request-Id", vector.get("request").get("xRequestId").asString());
+        request.addHeader("X-Gateway-Token", vector.get("token").asString());
+        request.addHeader("Authorization", intermediaryAuthorization);
+        return request;
+    }
+
+    @Test
+    void behindAnIntermediaryTheMcpEndpointNamesTheReasonOfEveryRefusal() throws Exception {
+        JsonNode vector = JSON.readTree(read("jwt/valid-intermediary-token.json"));
+        String intermediaryToken = "Bearer " + vector.get("request").get("intermediaryToken").asString();
+
+        MockHttpServletResponse invalid = new MockHttpServletResponse();
+        behindAnIntermediary().doFilter(intermediaryCall(vector, "Bearer not-a-jwt"), invalid, new MockFilterChain());
+        InternalJwtFilter filter = behindAnIntermediary();
+        MockHttpServletResponse accepted = new MockHttpServletResponse();
+        MockFilterChain acceptedChain = new MockFilterChain();
+        filter.doFilter(intermediaryCall(vector, intermediaryToken), accepted, acceptedChain);
+        MockHttpServletResponse replayed = new MockHttpServletResponse();
+        filter.doFilter(intermediaryCall(vector, intermediaryToken), replayed, new MockFilterChain());
+
+        assertThat(invalid.getStatus()).isEqualTo(401);
+        assertThat(invalid.getContentAsString()).contains("\"reason\":\"intermediary_token_invalid\"");
+        assertThat(acceptedChain.getRequest()).isNotNull();
+        assertThat(replayed.getStatus()).isEqualTo(401);
+        assertThat(replayed.getContentAsString()).contains("\"reason\":\"replayed_jti\"");
+    }
+
+    @Test
+    void withTheDefaultHeaderTheMcpEndpointKeepsTheReasonOutOfTheBody() throws Exception {
+        MockHttpServletRequest request = toolCall(GET_ISSUE);
+        request.removeHeader("Authorization");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter().doFilter(request, response, new MockFilterChain());
+
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).doesNotContain("reason");
+    }
+
+    @Test
+    void theCustomHeaderIsMatchedWithoutRegardToCase() throws Exception {
+        JsonNode valid = JSON.readTree(read("jwt/custom-header-valid.json"));
+        MockHttpServletRequest request = toolCall(GET_ISSUE);
+        request.removeHeader("Authorization");
+        request.addHeader("x-gateway-token", valid.get("token").asString());
+        request.removeHeader("X-Request-Id");
+        request.addHeader("X-Request-Id", valid.get("request").get("xRequestId").asString());
+        InternalJwtVerifier verifier = InternalJwtVectorsTest.verifierFor(valid.get("verifier"));
+        InternalJwtFilter filter = new InternalJwtFilter(verifier, List.of("/actuator/health"), 1024 * 1024, null,
+                new MissingTokenEventLimiter(MissingTokenEventLimiter.DEFAULT_PER_SECOND, System::nanoTime,
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
+                "X-Gateway-Token", null);
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, new MockHttpServletResponse(), chain);
+
+        assertThat(chain.getRequest()).isNotNull();
+    }
+
+    @Test
+    void aHeaderThatTheContractsReserveOrTwoTokensInOneHeaderStopTheConstruction() throws Exception {
+        JsonNode settings = JSON.readTree(read("jwt/valid-intermediary-token.json")).get("verifier");
+        InternalJwtVerifier verifier = InternalJwtVectorsTest.verifierFor(settings);
+        MissingTokenEventLimiter limiter = new MissingTokenEventLimiter(MissingTokenEventLimiter.DEFAULT_PER_SECOND,
+                System::nanoTime, new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+
+        assertThatThrownBy(() -> new InternalJwtFilter(verifier, List.of(), 1, null, limiter, "Cookie", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new InternalJwtFilter(verifier, List.of(), 1, null, limiter, "Authorization",
+                InternalJwtVectorsTest.intermediaryFor(settings))).isInstanceOf(IllegalArgumentException.class);
+    }
+
     static String read(String path) {
         try {
             return InternalJwtVectorsTest.read("mcp-contracts/test-vectors/" + path);

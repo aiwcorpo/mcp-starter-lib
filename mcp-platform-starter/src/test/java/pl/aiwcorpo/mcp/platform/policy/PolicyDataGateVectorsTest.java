@@ -29,7 +29,7 @@ import tools.jackson.databind.json.JsonMapper;
 class PolicyDataGateVectorsTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final int VECTORS = 21;
+    private static final int VECTORS = 34;
     private static final int GATEWAY_REVISION_RULE = 2;
 
     record Vector(String name, JsonNode data) {
@@ -67,6 +67,23 @@ class PolicyDataGateVectorsTest {
     void theStarterDecidesAsTheVectorSays(Vector vector) {
         JsonNode input = vector.data().get("input");
         JsonNode expected = vector.data().get("expected");
+        if (input.has("receiverMode") && !"native".equals(input.get("receiverMode").asString())) {
+            JsonNode held = input.get("held");
+            PolicyDataGate.ClientData data = held.isNull() ? null : new PolicyDataGate.ClientData(held.get("revision").asLong(),
+                    strings(held.get("allowedClients")), strings(held.get("allowedAgentClients")));
+            OptionalLong prv = input.has("prv") && !input.get("prv").isNull() ? OptionalLong.of(input.get("prv").asLong()) : OptionalLong.empty();
+
+            PolicyDataGate.ClientDecision decision = PolicyDataGate.decideWithoutPolicies(
+                    "connector".equals(input.get("receiverMode").asString()), input.path("configHeld").asBoolean(true), data, prv,
+                    input.get("method").asString(), input.get("azp").asString(),
+                    input.has("pty") ? Optional.of(input.get("pty").asString()) : Optional.empty());
+
+            assertThat(decision.allowed()).isEqualTo("continue".equals(expected.get("decision").asString()));
+            if (!decision.allowed()) {
+                assertThat(decision.reason()).isEqualTo(expected.get("reason").asString());
+            }
+            return;
+        }
         if (input.has("allowedAgentClients")) {
             PolicyData data = new PolicyData(1, Optional.empty(), "[]", strings(input.get("allowedClients")), List.of(), List.of(),
                     strings(input.get("allowedAgentClients")));

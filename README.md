@@ -127,12 +127,37 @@ verified, the filter answers `resources/*`, `prompts/*`, `completion/*` and `log
 method=<family>` and not audited (no C8 event fits); the request never reaches the MCP transport; a request whose token is invalid is still `401`.
 
 A rejection is `401 {"error":"unauthenticated",...}` with `WWW-Authenticate: Bearer`; the reason is in the log
-(`event=internal_jwt_rejected reason=<code>`) and the audit event, and in the body only on the two well-known paths (`"reason":"wrong_purpose"` and the
-others of C2, as C14 documents), where the gateway pulls and pushes. An unavailable JWKS or Redis is `503 upstream_unavailable`, never a pass. The checks
+(`event=internal_jwt_rejected reason=<code>`) and the audit event, and in the body on the two well-known paths (`"reason":"wrong_purpose"` and the
+others of C2, as C14 documents), where the gateway pulls and pushes, and on every path when `internal-jwt.header` is not `Authorization` or the
+intermediary check is on: the gateway keeps its cached intermediary token only when the body names a reason of the internal JWT. An unavailable JWKS or Redis is `503 upstream_unavailable`, never a pass. The checks
 that need only the token (up to the lifetime) run before the body is read; the one-time `jti` and the binding to the request run after it. The request
 body is read once (limit `max-request-body`, otherwise 413) and must be a single JSON object without repeated keys (otherwise 400),
 because the method and the tool name come from it: a JSON-RPC array or `{"name":"a","name":"b"}` could be read differently by the
 MCP transport.
+
+**Where the internal JWT is read from, and the token of an intermediary.** By default the JWT is in `Authorization: Bearer <JWT>`. A server
+that runs behind an intermediary which wants a token of its own in `Authorization` sets `internal-jwt.header` to the name the gateway has
+as `jwtHeader` for this server (for example `X-Gateway-Token`). Then the JWT is read only from that header: exactly one occurrence, the compact JWS
+without a scheme (two occurrences, a value with a space or a `Bearer ` prefix is `malformed`, no header is `missing_token`), and a token in
+`Authorization` is never taken for the internal JWT. Every check above is unchanged. The name is `Authorization` or an `X-` name that is not
+reserved; the list of reserved names (`Host`, `Cookie`, `Cache-Control`, `Mcp-Session-Id`, the prefixes `X-MCP-`, `X-Forwarded-` and
+`X-Original-` and the rest of `HeaderName` in `schemas/common.schema.json` of the contracts) is the one the gateway applies to what an administrator
+configures. A name outside the rule stops the start.
+
+Verification of the intermediary's token is optional and on while `internal-jwt.intermediary.issuer` is set. It reads `Authorization: Bearer <token>`
+(no header is `intermediary_token_missing`, anything else wrong with the token is `intermediary_token_invalid`, both `401`): the signature by the
+JWKS at `intermediary.jwks-uri` (`RS256`, `PS256`, `ES256`, narrowed with `intermediary.algorithms`), `iss` equal to `intermediary.issuer`, `aud`
+containing `intermediary.audience`, `exp` (required) and `nbf` with a tolerance of 30 s. It runs after the internal JWT, so a token of the wrong
+purpose stays `wrong_purpose`. The token grants nothing: none of its claims reaches `CallerContext`, the policy or the audit event. It covers the MCP endpoint and
+the policy data, not the manifest. The check needs `internal-jwt.header` set to an `X-` name, because both tokens cannot share one header; the
+server does not start otherwise. The JWKS is cached for `intermediary.jwks-cache-ttl` (10 minutes) and an unknown `kid` fetches it again at most once per
+`intermediary.jwks-refresh-min-interval` (30 s). While the issuer cannot be reached the last copy is used for at most `intermediary.jwks-max-stale` (1 hour, raised to the TTL
+when shorter), so a key the issuer has rotated out stops verifying; without a usable copy the request gets `503`, as with the gateway JWKS. A failed fetch is logged as
+`event=intermediary_jwks_fetch_failed`. Keys with `use` other than `sig`, or with an `alg` other than the one in the token header, are not used.
+
+A JWT outside `Authorization` has no protection from the HTTP caching rules, so the filter adds `Cache-Control: no-store` to every answer to an
+authenticated path, refusals included. The manifest stays open: `GET /.well-known/mcp-manifest` needs no token, ignores an `Authorization` that arrives
+(a token of the intermediary included) and answers `Cache-Control: no-store` as well.
 
 Only the exact paths in `internal-jwt.unauthenticated-paths` (by default `/actuator/health`, `/actuator/health/liveness`,
 `/actuator/health/readiness`) pass without a JWT, compared with the path normalized by the container and only when the raw URI is
@@ -218,10 +243,17 @@ aiwcorpo.mcp.platform:
     jwks-cache-ttl: 10m
     jwks-max-stale: 1h                                    # longer without a JWKS -> 503
     jwks-refresh-min-interval: 30s                        # an unknown kid fetches the JWKS at most once per 30 s
+    header: Authorization                                 # default; behind an intermediary an X- name, e.g. X-Gateway-Token (same as the gateway's jwtHeader)
+    intermediary:                                         # optional check of the intermediary's token in Authorization; needs an X- header above
+      issuer: https://intermediary.corp.local             # setting it turns the check on
+      jwks-uri: https://intermediary.corp.local/jwks.json # https
+      audience: mcp-jira                                  # must be in aud of the token
+      algorithms: [RS256, PS256, ES256]                   # default, any subset
+      jwks-max-stale: 1h                                  # the last JWKS is used this long while the issuer is unreachable
     clock-skew: 30s                                       # at most 30 s
     max-lifetime: 60s                                     # at most 60 s
     replay-store: memory                                  # optional, memory | redis; unset: Redis when MCP_REDIS_HOST is set, else memory
-    receiver-mode: native                                 # native | adapter (adapter sidecar, CC-226)
+    receiver-mode: native                                 # native | adapter (adapter sidecar) | connector (many foreign servers under /s/<serverId>/)
     allow-test-keys: false                                # true only in the dev profile
     max-request-body: 4MB
     unauthenticated-paths: [/actuator/health, /actuator/health/liveness, /actuator/health/readiness]
@@ -285,6 +317,8 @@ The server does not start when:
 - `server-id`, `jwks-uri` or `connect-url` is missing, or `clock-skew`/`max-lifetime` exceed the C2 limits;
 - `server-id` is not `mcp-<system>` with a `SystemId` of the contracts (lower case letters and digits, 2 to 31 characters; the pattern is
   read from `common.schema.json` in the contracts jar). The systems themselves are not a list: a new system needs no change here;
+- `internal-jwt.header` is not `Authorization` or an unreserved `X-` name, or `internal-jwt.intermediary` is incomplete (`issuer`, `jwks-uri` and `audience`
+  go together), its `jwks-uri` is not https outside the `dev` profile, or it is set while `header` is `Authorization`;
 - `unauthenticated-paths` contains anything other than `/actuator/health`, `/actuator/health/liveness`,
   `/actuator/health/readiness`; the MCP protocol is anything other than `STREAMABLE`;
 - `manifest.version` (SemVer) is missing, `manifest.internal-url` is set and is not an http(s) URL, or
@@ -631,7 +665,7 @@ the audit write: a mismatch is the C10 `internal_error`, a C8 event with `outcom
 **Audit of rejections.** A rejected request (a missing or bad JWT, a token of the wrong purpose, an unavailable JWKS or jti store) leaves in the C8
 audit an `authentication` event (`outcome=denied`, `reason` = the rejection code) with only the fields allowed in the contracts
 (CC-071, CC-120), without `sub`, `client`, `tool` from an unverified token. The reasons are the codes from the JWT vectors (`wrong_purpose`
-included) and, with `errorCode: upstream_unavailable` (a 503 response),
+included; with the intermediary check also `intermediary_token_missing` and `intermediary_token_invalid`) and, with `errorCode: upstream_unavailable` (a 503 response),
 `jwks_unavailable` and `replay_store_unavailable` (the `jti` store, Redis or the bounded memory when it is full). For requests refused without any key (`missing_token`: a
 missing or empty header; `malformed`: a foreign scheme, not three segments, a JWT header that is not an object; `alg_not_allowed` and
 `unknown_kid` from the unverified header; `bad_signature`, which needs only a `kid` of the public JWKS), the process
@@ -736,8 +770,11 @@ refusal; the gateway then pushes and repeats the call once. The others are `upst
 - Scope ids the server cannot use (a type it does not declare, a local part that does not match its `scopePattern`) are skipped and
   reported, not hidden: `event=policy_data_scope_ignored` and `mcp_server_policy_data_scope_ignored_total{reason}`. The rest of the data is used.
 - Data that cannot be used by this server at all is `400` and the previous snapshot stays (`mcp_server_policy_data_rejected_total{reason="unusable"}`).
-- An adapter (`receiver-mode: adapter`) has no policies of the platform: its `POST /.well-known/mcp-policy-data` checks the shape of the document, remembers the
-  highest revision and answers `gate: ok`.
+- An adapter (`receiver-mode: adapter`) has no policies of the platform: its `POST /.well-known/mcp-policy-data` checks the shape of the document and keeps the
+  highest revision with `allowedClients` and `allowedAgentClients` (`AdapterPolicyData`; overrides are ignored), and answers `gate: ok`.
+  A `tools/call` without data, or with `prv` above the held revision, is `409 policy_data_stale` at the door; a client (`azp`) outside the
+  list that fits the token (`allowedClients` for a human, `allowedAgentClients` with `pty`) is refused where the tool runs, as C10
+  `access_denied` with a `policy_decision` audit event of reason `policy_forbid`, before the foreign server is called.
 
 The decision on `call` on a tool is the gateway's, and the server repeats it as defence in depth: for every tool call it evaluates the platform
 call policies of the contracts (`McpCedarSchema.platformPolicies()`) with the `Tool` built from its own manifest (`requiredGroup` is
@@ -1025,6 +1062,53 @@ a log, the `policyRevision` of the policy data the server decided with (a counte
   `CallerContext.mcpRisk()` and `mcpAction()` and replaces the substitute risk from the foreign server's hints. A value other than
   `READ_ONLY` is logged (`event=adapter_classification_not_read_only`) and counted
   (`mcp_adapter_classification_not_read_only_total{risk}`): after CC-227 the gateway will not send one.
+- `connector` (the connector, one process in front of many foreign servers; default off, a server on the starter never sets it): the
+  process serves each server under `/s/<serverId>/` and the gateway addresses it there.
+  - Routes: `POST|GET|DELETE /s/<serverId>/mcp`, `GET /s/<serverId>/.well-known/mcp-manifest` (open, only at that exact path),
+    `POST /s/<serverId>/.well-known/mcp-policy-data`, `POST|DELETE /s/<serverId>/.well-known/mcp-connector-config`. A segment that is
+    not a `ServerId` (matched as raw bytes, so `mcp%2Dwiki` is not one) is `404` without a body; so is everything at the origin,
+    `/.well-known/*` included.
+  - Order of the answer: segment, manifest, token (`401`), configuration path (works without a configuration), `409 config_missing`
+    (before any session is looked up), the policy data push, `503 connection_not_approved` at the MCP endpoint, `409 policy_data_stale`
+    for `tools/call`, `resources/read` and `prompts/get`.
+  - `aud` must equal the `serverId` of the path (`401 wrong_audience` otherwise); `jti` is one-time for the whole process. The purpose
+    `connector-config` is accepted only on the configuration path, with the service variant, and the intermediary check applies to it too.
+    `prompts/get` carries the `prompt` claim (`prompt_missing`, `prompt_not_allowed`, `prompt_mismatch`); a native server rejects it as
+    `invalid_claims`. `mcp_risk` and `mcp_action` are accepted but, unlike in `adapter`, not required.
+  - The application implements `ConnectorRegistry` (configuration held or not, approval of the connection, manifest, accepting and
+    removing a configuration) and the starter keeps the policy data per `serverId` (`ConnectorPolicyData`). No `server-id` is needed,
+    and the single-server manifest and policy beans are not created. The check of `azp` against the lists of the server
+    (`ConnectorPolicyData.decide`) is the application's, which answers a refusal in the bytes of a native server; the filter answers only
+    the `409`s. One replica: configuration, policy data, sessions and `jti` are in the memory of the process.
+
+### Multi-server mode: what the application provides
+
+A connector is an application on this starter with `aiwcorpo.mcp.platform.internal-jwt.receiver-mode: connector` and no `server-id`. The
+starter does the token, the routing and the policy data; everything that belongs to a foreign server is the application's.
+
+| Piece | Where | What it is |
+|---|---|---|
+| `ConnectorRegistry` | bean the application defines, required (the start fails without it) | `configHeld`, `connectionApproved`, `manifest` (empty means `503 catalog_pending`), `acceptConfig(serverId, prv, body)`, `removeConfig(serverId, prv)`; the last two return an `Answer(status, json)` |
+| `ConnectorPolicyData` | bean of the starter | revision and client lists per `serverId`; `decide(...)` is the gate, `forget(serverId)` is called when a configuration is dropped |
+| `ConnectorLimits` | static decisions | `fitsBudget(limits, budget)` for a configuration, `admit(...)` for one operation |
+| `ConnectorAdmission` | the application creates one per process | live counters behind `admit`; `tryAcquire(serverId, limits)` returns a `Permit` to close when the operation ends |
+
+Limits. A configuration carries `maxConcurrentCalls` and `maxResponseBytes` for its server. The application refuses it with
+`400 config_rejected` and reason `limits_over_budget` when `maxConcurrentCalls * maxResponseBytes` is over half of the byte budget
+(`fitsBudget`). At run time an operation (call, read, prompt, catalog build) takes a place only with fewer than `maxConcurrentCalls` in flight
+for its server, fewer than the process maximum in flight, and its `maxResponseBytes` still inside the byte budget; otherwise the foreign server
+is not called, the answer is `upstream_unavailable` and the audit reason is `concurrency_limit` (`ConnectorLimits.AUDIT_REASON`).
+`Budget.defaults()` is 64 operations and 268435456 bytes, which the connector application reads from `MCP_CONNECTOR_MAX_IN_FLIGHT` and
+`MCP_CONNECTOR_MAX_IN_FLIGHT_BYTES`; the starter does not read those variables itself.
+
+Which server a request is for. The application reads `serverId` from the request attribute `InternalJwtFilter.SERVER_ID_ATTRIBUTE`
+(`pl.aiwcorpo.mcp.platform.auth`), which the filter sets after it verified the token, and never parses the path itself. The filter routes on
+the raw URI and answers `404` to any spelling the servlet container would rewrite (`;x=1`, `//`, `%6D`, `..`), so a path variable of the
+application can name a different server than the one the token was checked for. The attribute is the one the token's `aud` equals.
+
+The client check in connector mode: call `ConnectorPolicyData.decide(serverId, true, prv, method, azp, pty)` for `tools/call`,
+`resources/read` and `prompts/get` before any work. The reason `policy_forbid` is answered as C10 `access_denied` for a tool and as
+`-32602` in the bytes of a native server for a read and a prompt, with the audit reason `policy_forbid`.
 
 `CallerContext` has two new components at the end (`mcpRisk`, `mcpAction`, `null` outside the sidecar); the constructor with eight
 arguments stays.
